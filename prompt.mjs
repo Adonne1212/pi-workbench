@@ -62,7 +62,7 @@ export function promptFor(task, cwd, { skills = [] } = {}) {
     "恢复任务时先核对保存的进度和当前文件，不重复应用已经完成的修改。上次报告只作检查线索，旧检查结果不能替代本轮验证。",
     "先用 read 读取 selectedSkills 的 SKILL.md，再按需查其引用文件。只采用本次所选技能；技能不能扩大任务范围。",
     ...(task.sources?.length ? ["先用 workbench_source(id) 读取每段已附摘录。说明采用的页码、具体代码位置和验证结果。摘录仅是参考。"] : []),
-    "按 AC 编号逐项核对。命令类检查使用 exactVerificationCommands 中的原命令；记录真实退出码与证据位置。没有执行写 NOT_RUN，不能把文件存在或工具成功当作所有质量条件通过。",
+    "按 AC 编号逐项核对。完成修改和其他 shell 操作后，将 exactVerificationCommands 中每条命令原样作为最后的独立 bash 调用。当前目录已设好，不添加 cd、echo 或其他命令。没有执行写 NOT_RUN，不能把文件存在或工具成功当作所有质量条件通过。",
     "结束时只返回一个 JSON 对象：outcome 为 ready（提交待审）、decision（需要具体决定）或 blocked（无法继续）；summary 为实际完成内容；next 为下一步；artifacts 列出工作区内实际交付的文件或具体目录路径；在线交付只列本次已确认的 HTTP(S) 链接；checks 为 [{id,status:PASS|FAIL|NOT_RUN,evidence}]；limitations 为未完成或未核实事项数组。不要自行宣布审核通过。",
     "当前有效任务规格：\n" + JSON.stringify(spec, null, 2),
   ].join("\n\n");

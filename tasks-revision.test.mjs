@@ -275,3 +275,18 @@ test('review guards preserve stop holds and explicit acceptance, with compatible
   assert.equal(f.store.read().tasks[task.id].accepted.note, '人工审核：通过并结项。');
   assert.throws(() => f.store.control('focus', task.id, null, { expectedReview: latest }), /审核版本无效/);
 });
+
+test("the review names precisely which final verification receipts are missing", t => {
+  const { publish, store } = fixture(t);
+  const checks = ["node first.mjs", "node second.mjs"];
+  const draft = publish({ mode: "write", checks });
+  const { run } = store.reserve();
+  store.progress(draft.id, run.id, { check: checks[0] });
+  store.progress(draft.id, run.id, { invalidate: true });
+  store.progress(draft.id, run.id, { check: checks[0] + " && echo OK" });
+  store.progress(draft.id, run.id, { check: checks[1] });
+  store.finish(draft.id, run.id, { outcome: "ready", reportedChecks: [{ id: "AC-01", status: "PASS" }] });
+  const result = store.read().tasks[draft.id];
+  assert.equal(result.status, "ready");
+  assert.deepEqual(result.report.limitations, ["缺少本轮最后一次改动后按原命令成功执行的回执：" + checks[0]]);
+});

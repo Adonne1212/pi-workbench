@@ -455,8 +455,9 @@ export class TaskStore {
 
   finish(id, runId, report) {
     return this.withRun(id, runId, task => {
-      const verified = task.checks.length > 0 && task.checks.every(command =>
-        task.evidence.some(item => item.runId === runId && item.command === command && !item.superseded));
+      const missingChecks = task.checks.filter(command => !task.evidence.some(item =>
+        item.runId === runId && item.command === command && !item.superseded));
+      const verified = task.checks.length > 0 && missingChecks.length === 0;
       const delivered = report.notesDelivered ?? task.run.notesAtStart ?? 0;
       const pendingNotes = delivered < task.notes.length;
       task.report = {
@@ -478,6 +479,10 @@ export class TaskStore {
       else if (report.outcome === "decision") task.status = "decision";
       else if (task.workflowVersion !== 2 && report.outcome === "complete" && verified && !task.needsReview && !pendingNotes) task.status = "done";
       else task.status = "ready";
+      if (task.status === "ready" && missingChecks.length) {
+        task.report.limitations = [...task.report.limitations,
+          ...missingChecks.map(command => "缺少本轮最后一次改动后按原命令成功执行的回执：" + command)];
+      }
       if (task.status === "ready" && task.sources?.some(source => !task.report.sourceReads.includes(source.id))) {
         task.report.limitations = [...task.report.limitations, "本次执行未读取全部指定论文摘录，请核对改动依据。"];
       }

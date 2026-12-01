@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,existsSync} from "node:fs";
+import {mkdtempSync,mkdirSync,readFileSync,realpathSync,writeFileSync,rmSync,existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {TaskStore} from "./store.mjs";
@@ -25,7 +25,9 @@ test("review file can be delivered once from a frozen run; existing files and ot
   store.finish(run.id,run.run.id,{outcome:"ready",summary:"review",artifacts:["docs/draft.md","../private.md"]});
   writeFileSync(join(cwd,"docs","draft.md"),"later edit");
   const [file,invalid]=inspectDelivery(store,run.id); assert.equal(file.lines,2);assert.equal(invalid.token,undefined);
-  const dest=join(project,"docs","draft.md");assert.equal(file.target,dest);assert.ok(!existsSync(dest));
+  const dest=join(project,"docs","draft.md");
+  assert.equal(file.target,join(realpathSync.native(project),"docs","draft.md"));
+  assert.ok(!existsSync(dest));
   const payload={id:run.id,index:0,token:file.token};
   assert.throws(()=>deliverDocument(store,{...payload,token:"stale"}));
   git(project,"switch","-q","-c","new-base");

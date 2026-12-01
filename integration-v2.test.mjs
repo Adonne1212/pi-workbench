@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { TaskStore } from "./store.mjs";
+import { openWebWorkbench } from "./web.mjs";
+
+async function setup() {
+  const base = mkdtempSync(join(tmpdir(), "pi-wb-v2-http-"));
+  const home = join(base, "workbench"), agentDir = join(base, "agent"), directory = join(base, "project");
+  mkdirSync(directory, { recursive: true }); mkdirSync(agentDir);
+  const store = new TaskStore(home);
+  const app = await openWebWorkbench({ home, agentDir, model: "fixture/model", cli: fileURLToPath(new URL("./test/fixture-rpc-v2.mjs", import.meta.url)) }, 0);
+  const state = () => fetch(app.origin + "/api/state").then(r => r.json());
+  const post = (path, body, origin = app.origin) => fetch(app.origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const deadline = Date.now() + 5000;
+  while ((await state()).connection !== "online" && Date.now() < deadline) await delay(20);
+  assert.equal((await state()).connection, "online");
+  return { base, home, agentDir, directory, store, app, state, post,
+    close: async () => { await app.close(); store.close(); rmSync(base, { recursive: true, force: true }); } };
+}
+
+const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
+  checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
+
+test("HTTP draft cannot execute before explicit revision-checked publication; retries publish only one task", async () => {
+  const f = await setup();
+  try {
+    assert.equal((await f.post("/api/drafts/create", fields(f.directory), "https://other.invalid")).status, 403);
+    let response = await f.post("/api/drafts/create", { ...fields(f.directory), unresolved: ["先确认范围"] });
+    assert.equal(response.status, 200); let draft = await response.json();
+    assert.equal(draft.status, "draft"); assert.equal(f.store.reserve(), undefined);
+    assert.equal((await f.post("/api/tasks/control", { id: draft.id, action: "resume" })).status, 409);
+    assert.equal((await f.post("/api/drafts/publish", { id: draft.id, expectedRevision: 1 })).status, 409);
+    response = await f.post("/api/drafts/update", { id: draft.id, expectedRevision: 1, patch: { unresolved: [] } });
+    draft = await response.json(); assert.equal(draft.revision, 2);
+    assert.equal((await f.post("/api/drafts/update", { id: draft.id, expectedRevision: 1, patch: { objective: "过时内容" } })).status, 409);
+    assert.equal((await f.post("/api/drafts/publish", { id: draft.id, expectedRevision: 1 })).status, 409);
+    const published = await Promise.all([1, 2].map(() => f.post("/api/drafts/publish", { id: draft.id, expectedRevision: 2 })));
+    assert.deepEqual(published.map(r => r.status), [200, 200]);
+    assert.equal(Object.keys(f.store.read().tasks).length, 1);
+    const run = f.store.reserve(); assert.equal(run.run.specRevision, 2); assert.equal(f.store.reserve(), undefined);
+    f.store.finish(draft.id, run.run.id, { outcome: "complete", summary: "提交复核", artifacts: [] });
+    assert.equal(f.store.read().tasks[draft.id].status, "ready");
+  } finally { await f.close(); }
+});
+
+test("delta-only RPC renders live text and Unicode separators; duplicate chat IDs do not start another turn; abort waits for settled", async () => {
+  const f = await setup();
+  try {
+    const body = { text: "测试增量消息", clientMessageId: "delta-test-0001" };
+    assert.equal((await f.post("/api/chat", body)).status, 202);
+    assert.equal((await f.post("/api/chat", body)).status, 202);
+    assert.equal((await f.post("/api/chat", { ...body, text: "不同内容" })).status, 409);
+    const live = await f.state(); assert.equal(live.busy, true);
+    assert.ok(live.messages.some(m => m.text === "已读\u2028中文"));
+    const deadline = Date.now() + 5000;
+    while ((await f.state()).busy && Date.now() < deadline) await delay(20);
+    const done = await f.state(); assert.equal(done.busy, false);
+    assert.equal(done.messages.filter(m => m.role === "user").length, 1);
+    assert.equal(done.messages.at(-1).text, "结果\u2029已核对，轮次 1");
+    assert.equal((await f.post("/api/chat", body)).status, 202);
+    assert.equal((await f.state()).busy, false);
+    await f.post("/api/chat", { text: "开始第二轮", clientMessageId: "delta-test-0002" });
+    const aborted = await f.post("/api/chat/abort", {}); assert.equal(aborted.status, 200);
+    assert.equal((await aborted.json()).waitingForSettled, true);
+    assert.equal((await f.post("/api/chat", { text: "尚未停止" })).status, 409);
+    while ((await f.state()).busy && Date.now() < deadline) await delay(20);
+    assert.equal((await f.state()).busy, false);
+  } finally { await f.close(); }
+});
+
+test("existing skills are metadata-only and hash-pinned; changed selected instructions stop publication, not unrelated tasks", async () => {
+  const f = await setup();
+  try {
+    const skillDir = join(f.agentDir, "skills", "sample"); mkdirSync(skillDir, { recursive: true });
+    const file = join(skillDir, "SKILL.md");
+    const source = "---\nname: sample\ndescription: >-\n  既有说明\n  分行描述\n---\nPRIVATE_INSTRUCTION_BODY\n";
+    writeFileSync(file, source);
+    const catalog = await fetch(f.app.origin + "/api/skills").then(r => r.json());
+    assert.equal(catalog.skills.length, 1); assert.equal(catalog.skills[0].description, "既有说明 分行描述");
+    assert.doesNotMatch(JSON.stringify(catalog), /PRIVATE_INSTRUCTION_BODY/);
+    const { id, path, hash, name } = catalog.skills[0];
+    const response = await f.post("/api/drafts/create", { ...fields(f.directory), selectedSkills: [{ id, path, hash, name }] });
+    assert.equal(response.status, 200); const draft = await response.json();
+    writeFileSync(file, source + "\nchanged");
+    assert.equal((await f.post("/api/drafts/publish", { id: draft.id, expectedRevision: draft.revision })).status, 409);
+    assert.equal(f.store.read().tasks[draft.id].status, "draft");
+    const other = await f.post("/api/drafts/create", { ...fields(f.directory), title: "无需技能的另一个任务" });
+    assert.equal(other.status, 200);
+    assert.equal((await f.state()).voice.available, false);
+    assert.equal((await f.post("/api/voice/start", {}, "https://other.invalid")).status, 403);
+  } finally { await f.close(); }
+});
+
+test("downloads resolve reported real artifacts only; old reports are not presented as current after resume", async () => {
+  const f = await setup();
+  try {
+    writeFileSync(join(f.directory, "结果.md"), "# 真实交付\n");
+    writeFileSync(join(f.base, "outside.txt"), "outside");
+    writeFileSync(join(f.directory, ".env"), "PRIVATE=example");
+    let response = await f.post("/api/drafts/create", fields(f.directory)); const draft = await response.json();
+    await f.post("/api/drafts/publish", { id: draft.id, expectedRevision: 1 }); const run = f.store.reserve();
+    f.store.finish(draft.id, run.run.id, { outcome: "ready", summary: "有待复核的报告", artifacts: ["结果.md", "../outside.txt", ".env", "missing.md"] });
+    const download = index => fetch(f.app.origin + `/api/tasks/${draft.id}/artifacts/${index}`);
+    response = await download(0); assert.equal(response.status, 200); assert.match(response.headers.get("content-disposition"), /^attachment/); assert.equal(await response.text(), "# 真实交付\n");
+    assert.equal((await download(1)).status, 403); assert.equal((await download(2)).status, 403); assert.equal((await download(3)).status, 404);
+    await f.post("/api/tasks/control", { id: draft.id, action: "resume" }); const secondRun = f.store.reserve();
+    const current = (await f.state()).tasks[0]; assert.equal(current.report, null);
+    assert.equal(current.reportHistory[0].runId, run.run.id); assert.notEqual(secondRun.run.id, run.run.id);
+    assert.equal((await download(0)).status, 404);
+  } finally { await f.close(); }
+});
+
+test('HTTP review token prevents stale acceptance and makes a retried revision request idempotent', async () => {
+  const f = await setup();
+  try {
+    const draft = await (await f.post('/api/drafts/create', fields(f.directory))).json();
+    await f.post('/api/drafts/publish', { id: draft.id, expectedRevision: draft.revision });
+    const firstRun = f.store.reserve(); f.store.finish(draft.id, firstRun.run.id, { outcome: 'complete', summary: '第一次报告' });
+    const old = (await f.state()).tasks.find(task => task.id === draft.id);
+    assert.match(old.reviewToken, /^[0-9a-f]{64}$/);
+    f.store.control('resume', draft.id); const nextRun = f.store.reserve();
+    f.store.finish(draft.id, nextRun.run.id, { outcome: 'complete', summary: '第二次报告' });
+    const stale = await f.post('/api/tasks/control', { id: draft.id, action: 'accept', value: '通过', expectedReview: old.reviewToken, clientActionId: 'http-stale-review' });
+    assert.equal(stale.status, 409); assert.match((await stale.json()).error, /已经更新/);
+    const next = (await f.state()).tasks.find(task => task.id === draft.id);
+    const revision = { id: draft.id, action: 'note', value: '人工审核：需要修改。\n- 缺少验证或证据', expectedReview: next.reviewToken, clientActionId: 'http-review-note' };
+    const responses = await Promise.all([f.post('/api/tasks/control', revision), f.post('/api/tasks/control', revision)]);
+    assert.deepEqual(responses.map(response => response.status), [200, 200]);
+    const saved = f.store.read().tasks[draft.id]; assert.equal(saved.notes.length, 1); assert.equal(saved.status, 'ready');
+    const publicRecord = (await f.state()).tasks.find(task => task.id === draft.id);
+    assert.notEqual(publicRecord.reviewToken, next.reviewToken); assert.equal(publicRecord.controlReceipts, undefined); assert.equal(publicRecord.pendingNoteCount, 1);
+    assert.equal((await f.post('/api/tasks/control', { ...revision, value: '改动的内容' })).status, 409);
+  } finally { await f.close(); }
+});

@@ -1,0 +1,423 @@
+#!/usr/bin/env node
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startWorkbench, workbenchRuntime } from "./runtime.mjs";
+import { TaskStore, reviewToken, isTaskHidden, visibilityVersion } from "./store.mjs";
+import { inspectDelivery, deliverDocument, recoveryOptions, recoverTask } from "./handoff.mjs";
+import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
+import { createJsonLineReader, MessageAccumulator } from "./rpc-stream.mjs";
+import { serveArtifact } from "./artifacts.mjs";
+import { compactionUpdate } from "./compaction.mjs";
+import { listExistingSkills, verifySelectedSkills } from "./skills.mjs";
+import { VoiceBridge } from "./voice.mjs";
+import { workerReport } from "./prompt.mjs";
+import { ChatVersions } from "./chat-versions.mjs";
+
+const assets = new Map([
+  ["/artifact-reader.js", ["artifact-reader.js", "text/javascript; charset=utf-8"]],
+  ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/app.css", ["app.css", "text/css; charset=utf-8"]],
+  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/ui-core.js", ["ui-core.js", "text/javascript; charset=utf-8"]],
+]);
+
+class HttpError extends Error {
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
+}
+
+export class PiConversation {
+  connection = "starting";
+  accumulator = new MessageAccumulator();
+  busy = false;
+  activity = "";
+  compaction = null;
+  compactRequest = false;
+  turnActive = false;
+  pending = new Map();
+  submissions = new Map();
+  settledCount = 0;
+  deliveryUnknown = false;
+
+  constructor(child, model, db) {
+    this.child = child;
+    this.model = model;
+    this.db = db;
+    db?.exec("CREATE TABLE IF NOT EXISTS compaction_feedback (session TEXT PRIMARY KEY, phase TEXT NOT NULL, message TEXT NOT NULL)");
+    this.reader = createJsonLineReader(child.stdout, event => this.handle(event), () => {
+      this.activity = "收到无法解析的进度记录，等待 Pi 的后续状态。";
+    });
+    // Drain diagnostics, but do not expose raw provider output/configuration through HTTP.
+    child.stderr.on("data", () => { this.hasDiagnostics = true; });
+    child.stdin.on("error", () => this.disconnect());
+    child.on("error", () => this.disconnect());
+    child.on("close", () => this.disconnect());
+    const initialSettled = this.settledCount;
+    Promise.all([this.request("get_state"), this.request("get_messages")]).then(([state, transcript]) => {
+      if (this.connection === "offline") return;
+      for (const message of transcript.messages ?? []) this.accumulator.record(message, false, true);
+      const pendingFeedback = this.compaction;
+      this.selectSession(state.sessionFile);
+      if (pendingFeedback) this.setCompaction(pendingFeedback);
+      if (this.settledCount === initialSettled) {
+        this.busy ||= Boolean(state.isStreaming || state.isCompacting);
+        this.turnActive ||= Boolean(state.isStreaming);
+      }
+      if (state.model?.id) this.model = state.model.id;
+      this.connection = "online";
+    }).catch(() => this.disconnect());
+  }
+
+  get messages() { return this.accumulator.messages; }
+
+  selectSession(file) {
+    this.sessionFile = file;
+    this.compaction = file && this.db ? this.db.prepare("SELECT phase,message FROM compaction_feedback WHERE session=?").get(file) ?? null : null;
+    if (this.compaction?.phase === "running") this.compaction = { phase: "cancelled", message: "上次整理的结果尚未确认，可重新整理当前会话" };
+  }
+
+  setCompaction(status) {
+    this.compaction = status;
+    if (!this.db || !this.sessionFile) return;
+    if (status.phase === "succeeded") this.db.prepare("DELETE FROM compaction_feedback WHERE session=?").run(this.sessionFile);
+    else this.db.prepare("INSERT OR REPLACE INTO compaction_feedback VALUES(?,?,?)").run(this.sessionFile,status.phase,status.message);
+  }
+
+  disconnect() {
+    this.connection = "offline";
+    this.busy = false;
+    this.activity = "Pi 连接已断开，请查看本机启动窗口和保存的会话。";
+    for (const { reject } of this.pending.values()) reject(new HttpError(503, this.activity, "DISCONNECTED"));
+    this.pending.clear();
+  }
+
+  request(type, fields = {}) {
+    const id = randomUUID();
+    return new Promise((done, fail) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        fail(new HttpError(504, "Pi 未及时确认请求。请先查看当前状态，避免重复发送。", "RPC_TIMEOUT"));
+      }, type === "compact" ? 600_000 : type === "abort" ? 30_000 : 20_000);
+      const resolveRequest = value => { clearTimeout(timer); done(value ?? {}); };
+      const reject = error => { clearTimeout(timer); fail(error); };
+      this.pending.set(id, { resolve: resolveRequest, reject });
+      this.child.stdin.write(JSON.stringify({ id, type, ...fields }) + "\n", error => {
+        if (!error) return;
+        this.pending.delete(id);
+        reject(new HttpError(503, "无法向 Pi 发送请求，请检查本机进程。", "DISCONNECTED"));
+      });
+    });
+  }
+
+  handle(event) {
+    const update = compactionUpdate(this.compaction, event);
+    if (update) {
+      this.setCompaction(update);
+      this.activity = update.message;
+      if (event.type === "compaction_start") this.busy = true;
+      if (event.type === "compaction_end" && event.reason === "manual" && !this.turnActive && !this.deliveryUnknown) this.busy = false;
+    } else if (event.type === "response") {
+      const waiter = this.pending.get(event.id);
+      if (waiter) {
+        this.pending.delete(event.id);
+        if (event.success) waiter.resolve(event.data);
+        else waiter.reject(new HttpError(502, "Pi 未接受这次请求，请检查当前连接或模型状态。", "RPC_REJECTED"));
+      }
+    } else if (["message_start", "message_update", "message_end"].includes(event.type)) {
+      this.accumulator.handle(event);
+    } else if (event.type === "agent_start") {
+      this.turnActive = true;
+      this.busy = true;
+      this.activity = "Pi 正在处理";
+    } else if (event.type === "agent_settled") {
+      this.turnActive = false;
+      this.settledCount++;
+      this.busy = false;
+      this.deliveryUnknown = false;
+      this.activity = "";
+    } else if (event.type === "tool_execution_start" && String(event.toolName ?? "").startsWith("workbench_")) {
+      this.activity = event.toolName === "workbench_read" ? "正在阅读项目材料" : "正在核对任务信息";
+    }
+  }
+
+  compact() {
+    if (this.connection !== "online" || this.busy || this.compactRequest) throw new HttpError(409, "请等待当前操作结束。");
+    this.compactRequest = true;
+    this.busy = true;
+    this.setCompaction({ phase: "running", message: "正在整理对话上下文" });
+    this.activity = this.compaction.message;
+    void this.request("compact").catch(error => {
+      if (this.connection === "offline" || this.compaction?.phase !== "running") return;
+      if (error.code === "RPC_TIMEOUT") {
+        this.activity = "仍在等待 Pi 确认整理结果";
+        return;
+      }
+      this.setCompaction({ phase: "failed", message: "Pi 未能完成上下文整理" });
+      if (this.connection === "online") { this.busy = false; this.activity = ""; }
+    }).finally(() => { this.compactRequest = false; });
+  }
+
+  async send(text, clientMessageId) {
+    const previous = clientMessageId && this.submissions.get(clientMessageId);
+    if (previous) {
+      if (previous.text !== text) throw new HttpError(409, "同一发送编号不能用于不同内容，请重新发送修改后的消息。");
+      return previous.promise;
+    }
+    if (this.connection !== "online") throw new HttpError(503, "Pi 尚未连接。");
+    if (this.busy) throw new HttpError(409, "Pi 正在处理上一条消息；可以等待或停止当前回复。");
+    if (this.compaction?.phase === "succeeded") this.compaction = null;
+    this.busy = true;
+    this.activity = "Pi 正在处理";
+    const generation = this.settledCount;
+    const promise = this.request("prompt", { message: text }).then(result => {
+      if (result.disposition === "handled") { this.busy = false; this.activity = ""; }
+      return { ok: true, clientMessageId: clientMessageId ?? null, ...(result.disposition === "handled" && { handled: true }) };
+    }).catch(error => {
+      if (error.code === "RPC_REJECTED") {
+        this.busy = false; this.activity = "";
+        if (clientMessageId) this.submissions.delete(clientMessageId);
+      } else if (generation === this.settledCount && this.connection !== "offline") {
+        this.busy = true; this.deliveryUnknown = true;
+        this.activity = "消息是否接收尚未确认，等待 Pi 状态或停止当前回复。";
+      }
+      throw error;
+    });
+    if (clientMessageId) {
+      this.submissions.set(clientMessageId, { text, promise });
+      while (this.submissions.size > 100) this.submissions.delete(this.submissions.keys().next().value);
+    }
+    return promise;
+  }
+}
+
+async function jsonBody(req) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new HttpError(415, "需要 JSON 请求。");
+  const chunks = []; let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 64 * 1024) throw new HttpError(413, "输入过长。");
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    return value;
+  } catch { throw new HttpError(400, "请求内容无法读取。"); }
+}
+
+export function publicTask(task) {
+  let report = task.status === "running" ? null : task.report;
+  if (report && isBranchBlock(task)) report = { ...report, summary: "任务登记的位置或分支已变化。", next: "查看原分支、当前分支及上次成果，选择续做位置。" };
+    if (report?.summary && /```(?:json)?[ \t]*\r?\n/.test(report.summary)) {
+    const parsed = workerReport(report.summary);
+    if (parsed.summary !== report.summary && !parsed.limitations.includes("执行器未提供可解析的结构化回报，尚未验收。")) {
+      // Presentation only: keep the authoritative artifacts, review and run evidence.
+      report = { ...report, summary: parsed.summary, rawSummary: report.summary };
+    }
+  }
+  return {
+    id: task.id, title: task.title, objective: task.objective, status: task.status, priority: task.priority,
+    branchBlocked: isBranchBlock(task), hidden: isTaskHidden(task), visibilityVersion: visibilityVersion(task),
+    workspace: { cwd: task.workspace.cwd, branch: task.workspace.branch, isolated: Boolean(task.workspace.isolated) },
+    mode: task.mode, activity: task.activity, acceptance: task.acceptance, checks: task.checks,
+    revision: task.revision ?? 1, workflowVersion: task.workflowVersion ?? 1,
+    steps: task.steps ?? [], constraints: task.constraints ?? [], deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [],
+    selectedSkills: task.selectedSkills ?? [],
+    updatedAt: task.updatedAt, createdAt: task.createdAt, report,
+    reportHistory: (task.reportHistory ?? []).filter((item, index, history) => index >= history.length - 5 || item.artifactStates?.includes("saved")),
+    accepted: task.accepted, reviewToken: reviewToken(task),
+    pendingNoteCount: task.workflowVersion === 2 ? Math.max(0, (task.notes ?? []).length - (task.report?.notesDelivered ?? 0)) : 0,
+    notes: (task.notes ?? []).slice(-8),
+    evidence: task.evidence.filter(item => !item.superseded).slice(-12),
+    stopping: task.status === "running" && Boolean(task.run?.stopRequested),
+    run: task.run ? { id: task.run.id, specRevision: task.run.specRevision, startedAt: task.run.startedAt,
+      endedAt: task.run.endedAt, stopUnconfirmed: Boolean(task.run.stopUnconfirmed), skillsLoaded: task.run.skillsLoaded ?? [] } : null,
+  };
+}
+
+const draftKeys = new Set(["title", "objective", "directory", "mode", "acceptance", "checks", "steps", "constraints", "deliverables", "unresolved", "selectedSkills"]);
+function draftInput(patch, runtime, previous) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("草稿内容无效。");
+  if (Object.keys(patch).some(key => !draftKeys.has(key))) throw new Error("草稿含有不支持的字段，请刷新页面后重试。");
+  const input = { ...patch };
+  if (!previous || Object.hasOwn(patch, "directory") || Object.hasOwn(patch, "mode")) {
+    input.mode = patch.mode ?? previous?.mode ?? "read";
+    if (!["read", "write"].includes(input.mode)) throw new Error("请选择只读或可写权限。");
+    input.workspace = inspectWorkspace(patch.directory ?? previous?.workspace.cwd ?? process.cwd(), input.mode);
+  }
+  delete input.directory;
+  if (Object.hasOwn(patch, "selectedSkills")) input.selectedSkills = verifySelectedSkills(patch.selectedSkills, runtime)
+    .map(({ id, name, path, hash }) => ({ id, name, path, hash }));
+  return input;
+}
+
+async function stopFrontend(child) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return true;
+  return new Promise(resolveStop => {
+    let finished = false;
+    const timers = [];
+    const finish = stopped => {
+      if (finished) return;
+      finished = true; timers.forEach(clearTimeout); child.off("exit", exited); resolveStop(stopped);
+    };
+    const exited = () => finish(true);
+    child.once("exit", exited);
+    // Only this launch's owned foreground Pi PID is addressed. Worker tasks have their own lifecycle.
+    timers.push(setTimeout(() => { try { child.kill("SIGTERM"); } catch {} }, 5_000));
+    timers.push(setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 8_000));
+    timers.push(setTimeout(() => finish(child.exitCode !== null || child.signalCode !== null), 10_000));
+    child.stdin.end();
+  });
+}
+
+export async function openWebWorkbench(runtime, port = 4173) {
+  const store = new TaskStore(runtime.home);
+  try { store.claimFrontend(process.pid, "web"); } catch (error) { store.close(); throw error; }
+  const voice = new VoiceBridge(runtime);
+  const versions = new ChatVersions(store, runtime.home);
+  let origin, conversation, child;
+  const server = createServer(async (req, res) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    const json = (status, body) => { res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(body)); };
+    try {
+      if (!origin || "http://" + req.headers.host !== origin) throw new HttpError(403, "请使用工作台打印的本机地址。");
+      const url = new URL(req.url, origin);
+      if (req.method === "GET" && assets.has(url.pathname)) {
+        const [file, type] = assets.get(url.pathname);
+        res.writeHead(200, { "Content-Type": type });
+        res.end(readFileSync(new URL("./web/" + file, import.meta.url)));
+      } else if (req.method === "GET" && url.pathname === "/api/state") {
+        const { focus, tasks } = store.read();
+        json(200, { focus, tasks: Object.values(tasks).map(publicTask), directory: process.cwd(),
+          model: conversation.model, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
+          activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
+          messages: versions.decorate((versions.pending?.visible || Array.from(conversation.messages.values()))
+            .slice().sort((a, b) => a.at - b.at).slice(-100)),
+          voice: await voice.status() });
+      } else if (req.method === "GET" && url.pathname === "/api/skills") {
+        json(200, listExistingSkills(runtime));
+      } else if (req.method === "GET" && url.pathname === "/api/voice/status") {
+        json(200, await voice.status());
+      } else if (req.method === "GET" && /^\/api\/tasks\/[^/]+\/artifacts\/\d+(?:\/open)?$/.test(url.pathname)) {
+        const [, id, index] = url.pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/(\d+)/);
+        await serveArtifact(res, store, store.read().tasks[decodeURIComponent(id)], Number(index), url, url.pathname.endsWith("/open"));
+      } else if (req.method === "POST") {
+        if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
+        const body = await jsonBody(req);
+        if (url.pathname === "/api/chat" || url.pathname === "/api/chat/edit") {
+          const text = typeof body.text === "string" ? (url.pathname.endsWith("/edit") ? body.text : body.text.trim()) : "";
+          if (!text.trim() || text.length > 24_000) throw new HttpError(400, "请输入一条不超过 24,000 字符的消息。");
+          if (body.clientMessageId !== undefined && (typeof body.clientMessageId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(body.clientMessageId))) throw new HttpError(400, "发送编号无效。");
+          if (url.pathname.endsWith("/edit")) {
+            if (!body.clientMessageId || typeof body.messageId !== "string") throw new HttpError(400, "缺少原消息或发送编号。");
+            json(202, await versions.edit(conversation, body.messageId, text, body.clientMessageId));
+          } else {
+            if (versions.pending) throw new HttpError(409, "对话版本正在切换，请稍候。");
+            if (body.clientMessageId && versions.db.prepare("SELECT 1 FROM chat_versions WHERE request_id=?").get(body.clientMessageId))
+              throw new HttpError(409, "此发送编号已用于编辑消息。");
+            json(202, await conversation.send(text, body.clientMessageId));
+          }
+        } else if (url.pathname === "/api/chat/version") {
+          if (typeof body.messageId !== "string" || typeof body.versionId !== "string") throw new HttpError(400, "请选择消息版本。");
+          json(200, await versions.switch(conversation, body.messageId, body.versionId));
+        } else if (url.pathname === "/api/chat/compact") {
+          if (versions.pending) throw new HttpError(409, "请等待对话版本切换完成。");
+          conversation.compact();
+          json(202, { ok: true });
+        } else if (url.pathname === "/api/chat/abort") {
+          if (conversation.busy) await conversation.request("abort");
+          // An abort acknowledgement is not proof that tools/auto-retries have settled.
+          json(200, { ok: true, waitingForSettled: conversation.busy });
+        } else if (["/api/tasks/inspect-delivery","/api/tasks/deliver","/api/tasks/recovery-options","/api/tasks/recover"].includes(url.pathname)) {
+          try {
+            if (typeof body.id !== "string") throw new Error("请选择任务。");
+            let result;
+            if (url.pathname.endsWith("/inspect-delivery")) result = inspectDelivery(store,body.id);
+            else if (url.pathname.endsWith("/deliver")) result = deliverDocument(store,body);
+            else if (url.pathname.endsWith("/recovery-options")) result = recoveryOptions(store.read().tasks[body.id]);
+            else result = recoverTask(store,body);
+            json(200,result);
+          } catch (error) { throw new HttpError(409,error.message); }
+        } else if (url.pathname === "/api/tasks/visibility") {
+          if (typeof body.id !== "string" || typeof body.hidden !== "boolean" || typeof body.expectedVersion !== "string")
+            throw new HttpError(400, "请选择要隐藏或恢复的任务。");
+          try { json(200, publicTask(store.setVisibility(body.id, body.hidden, body.expectedVersion))); }
+          catch (error) { throw new HttpError(409,error.message); }
+        } else if (url.pathname === "/api/tasks/control") {
+          if (!["focus", "resume", "pause", "priority", "note", "accept"].includes(body.action) || typeof body.id !== "string") throw new HttpError(400, "请选择有效的任务操作。");
+          try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedReview: body.expectedReview, clientActionId: body.clientActionId }))); }
+          catch (error) { throw new HttpError(409, error.message); }
+        } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/publish"].includes(url.pathname)) {
+          try {
+            let task;
+            if (url.pathname.endsWith("/create")) task = store.createDraft(draftInput(body, runtime));
+            else {
+              if (typeof body.id !== "string") throw new Error("请选择有效的草稿。");
+              const previous = store.read().tasks[body.id];
+              if (!previous) throw new Error("草稿不存在。");
+              if (url.pathname.endsWith("/update")) task = store.updateDraft(body.id, body.expectedRevision, draftInput(body.patch, runtime, previous));
+              else {
+                if (previous.status === "draft") {
+                  verifySelectedSkills(previous.selectedSkills, runtime);
+                  const current = inspectWorkspace(previous.workspace.cwd, previous.mode);
+                  if (["project", "branch", "commit"].some(key => current[key] !== previous.workspace[key])) throw new Error("项目分支或版本已变化，请保存一次当前草稿后再发布。");
+                }
+                task = store.publishDraft(body.id, body.expectedRevision, { source: "web" });
+              }
+            }
+            json(200, publicTask(task));
+          } catch (error) { throw new HttpError(409, error.message); }
+        } else if (url.pathname === "/api/voice/start") json(200, await voice.start());
+        else if (url.pathname === "/api/voice/stop") json(200, await voice.stop({ recordingId: body.recordingId }));
+        else if (url.pathname === "/api/voice/cancel") json(200, await voice.cancel({ recordingId: body.recordingId }));
+        else throw new HttpError(404, "找不到该操作。");
+      } else throw new HttpError(404, "找不到该页面。");
+    } catch (error) {
+      if (!res.headersSent) json(error.status || 502, { error: error.status ? error.message : "工作台请求失败。请查看本机状态并重试。", ...(error.code && { code: error.code }) });
+      else res.destroy();
+      if (!error.status) console.error("Pi workbench request failed:", error.name || "Error");
+    }
+  });
+
+  try {
+    await new Promise((resolveListen, rejectListen) => { server.once("error", rejectListen); server.listen(port, "127.0.0.1", resolveListen); });
+    origin = "http://127.0.0.1:" + server.address().port;
+    child = startWorkbench(runtime, { rpc: true, stdio: ["pipe", "pipe", "pipe"] });
+    conversation = new PiConversation(child, runtime.model?.split("/").at(-1) || "Pi", store.db);
+  } catch (error) {
+    voice.close(); server.close(); store.releaseFrontend(process.pid); store.close(); throw error;
+  }
+
+  let closing;
+  const close = () => closing ??= (async () => {
+    voice.close();
+    const closed = new Promise(resolveClose => server.close(resolveClose));
+    server.closeAllConnections(); await closed;
+    const stopped = await stopFrontend(child);
+    conversation.reader.close();
+    if (stopped) store.releaseFrontend(process.pid);
+    else {
+      // Keep the admission lock owned by the still-unconfirmed child instead of allowing a second foreground process.
+      store.db.prepare("UPDATE frontend SET pid=? WHERE id=1 AND pid=?").run(child.pid, process.pid);
+      console.error("Pi 前台进程未确认停止；已保留入口占用记录，请在本机核对该进程。");
+      child.unref();
+    }
+    child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy(); store.close();
+    return { frontendStopped: stopped };
+  })();
+  return { origin, close };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const port = Number(process.env.PI_WORKBENCH_PORT ?? "4173");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PI_WORKBENCH_PORT 必须是有效端口。");
+    const app = await openWebWorkbench(workbenchRuntime(), port);
+    console.log("Pi 工作台 · " + app.origin);
+    process.once("SIGINT", () => void app.close()); process.once("SIGTERM", () => void app.close());
+  } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

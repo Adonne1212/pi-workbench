@@ -1,0 +1,45 @@
+# Pi 工作台架构与维护
+
+## 项目元信息
+
+| 项目 | 当前约定 |
+| --- | --- |
+| 项目名 | Pi 工作台，Git/npm 标识 `pi-workbench` |
+| 权威源码 | [Pi 工作台](https://github.com/Adonne1212/pi-workbench)，发布分支为 `main`，基线与待办见 [当前状态](STATUS.md) |
+| 主要用户与场景 | 个人使用。长期项目开发、从论文思路到代码、文档交付及日常事务共享一个对话入口 |
+| 产品定位 | 讨论 → 简报 → 用户发布 → 执行 → 人工审核。吸收 Personal Agent 和 Super Agent 的思路，按实际使用推进 |
+| 本机已验证环境 | Windows，Node v25.9.0，Pi 1.5.0。前端无需构建，包没有 npm 运行依赖 |
+| 上游与模型 | 上游是已安装的 [Pi Coding Agent](https://github.com/earendil-works/pi)。复用用户配置的 Pi 模型和 RPC 工具 |
+| 界面 | [Pi 书房 Editorial V2](DESIGN.md) 定义当前 UI 方案与验收标准 |
+
+## 代码地图
+
+| 文件 | 职责 |
+| --- | --- |
+| [`web.mjs`](../web.mjs)、[`web/`](../web/) | 绑定本机 HTTP，协调前台 Pi RPC。浏览器从 `/api/state` 读取对话和任务，用户通过网页操作发布与审核 |
+| [`chat-versions.mjs`](../chat-versions.mjs)、[`chat-branch.test.mjs`](../chat-branch.test.mjs) | 历史消息定位、原生分叉、版本选择和重试回执。回归捕获真实 Pi 发给隔离服务的对话内容 |
+| [`launch.mjs`](../launch.mjs)、[`runtime.mjs`](../runtime.mjs)、[`extension.ts`](../extension.ts) | 终端入口与公共启动路径。前台用 Pi 扩展讨论需求、读取上下文和登记任务，扩展调度已发布任务 |
+| [`store.mjs`](../store.mjs)、[`worker.mjs`](../worker.mjs)、[`worker-process.mjs`](../worker-process.mjs) | SQLite 保存任务版本、证据、审核和执行槽。执行器用任务会话运行原生 Pi。Windows 停止未确认时保留执行槽 |
+| [`workspace.mjs`](../workspace.mjs)、[`history.mjs`](../history.mjs)、[`skills.mjs`](../skills.mjs)、[`voice.mjs`](../voice.mjs) | 项目定位、按项目查历史、技能选择与装载证据、现有语音桥接 |
+
+### 数据与运行边界
+
+- 每个工作台数据目录只由一个前台入口使用。默认数据目录是 Pi 用户目录下的 `workbench`，可用 `PI_WORKBENCH_HOME` 指定独立测试目录。批准的发布会进入执行队列。启动日常入口前先核对已排队和执行中的任务。
+- 历史任务沿用登记的目录、分支和产物路径。有已选择的对话版本时，网页与终端都按该文件续接。首次使用版本功能前，唯一会话按文件续接，其余情况沿用 Pi 的按目录规则。新任务应明确指向目标项目。
+- 浏览器草稿按网址的 origin 保存。正式服务沿用 `http://127.0.0.1:4173`。Git 只保存源码、项目文档、测试夹具和经确认的设计参考。真实任务库、会话、个人配置、凭据和原始回执留在本机数据目录或授权归档位置。
+
+## 开发流程
+
+| 命令（仓根目录） | 用途与证据范围 |
+| --- | --- |
+| `npm.cmd run check:docs` | 验证仓内 Markdown 文件引用能解析。历史本机路径与外部网址在文档中另行注明 |
+| `npm.cmd run test:ui` | 前端逻辑和 DOM 断言，无浏览器或模型调用 |
+| `npm.cmd run preview` | 在随机本机端口打开真实网页与 HTTP 后端，预置合成任务并以 RPC 夹具提供模拟对话。独立临时任务库，退出后清理。用于浏览器交互。发布可验证到排队，成果与人工审核用预置待审任务，预览不连接真实执行器 |
+| `npm.cmd run smoke:pi` | 检查已安装 Pi 的 RPC 与扩展。使用独立任务库，不发送 prompt |
+| `npm.cmd test` | 完整回归。包括上述文档和 UI 测试，以及本机 HTTP、SQLite、Git worktree、Windows 停止、真实 Pi 与模拟模型的集成测试 |
+
+1. 从 `main` 为当前目标建立 `codex/<topic>` 分支。若正在使用待审分支，先核对当前差异与用户授权。提交只包含本任务范围，发布基线使用 Git 标签。
+2. 把期望写成可观察结果，复现问题并用最贴近正常入口的测试验证。涉及 UI 行为时，以隔离预览在真实浏览器检查对应用户路径。模拟数据和真实模型分别标注。
+3. 跨会话未完事项在 [当前状态](STATUS.md) 更新，写清分支或提交、最近已跑的命令、尚未验证的边界和可继续的下一步。已完成工作的差异与原因随 Git 提交保留。
+
+工程实践参考 OpenAI 的仓内导航与机械检查、Anthropic 的跨会话接续与真实浏览器验证、Pi 上游按改动类型提供专用入口。当前仓采用短入口、可点击的仓内基线和现有测试体系。[OpenAI](https://openai.com/index/harness-engineering/) · [Anthropic](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents) · [Pi AGENTS.md](https://github.com/earendil-works/pi/blob/main/AGENTS.md)

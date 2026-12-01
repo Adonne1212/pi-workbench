@@ -1,0 +1,105 @@
+import { StringDecoder } from "node:string_decoder";
+
+// Pi's wire protocol is LF-delimited JSON. U+2028/U+2029 are ordinary string data.
+export function createJsonLineReader(stream, onRecord, onError = () => {}, { maxBytes = 8 * 1024 * 1024 } = {}) {
+  const decoder = new StringDecoder("utf8");
+  let buffer = "", dropping = false, closed = false;
+  const report = error => { try { onError(error); } catch { /* Error handlers cannot break stream draining. */ } };
+  function line(text) {
+    if (text.endsWith("\r")) text = text.slice(0, -1);
+    if (!text.trim()) return;
+    let record;
+    try { record = JSON.parse(text); }
+    catch { report(new Error("Pi returned an invalid JSON record.")); return; }
+    try { onRecord(record); } catch (error) { report(error); }
+  }
+  function consume(text) {
+    if (closed) return;
+    buffer += text;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const part = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      if (!dropping) {
+        if (Buffer.byteLength(part, "utf8") > maxBytes) report(new Error("Pi JSON record exceeded the size limit."));
+        else line(part);
+      }
+      dropping = false;
+    }
+    if (Buffer.byteLength(buffer, "utf8") > maxBytes) {
+      buffer = "";
+      if (!dropping) report(new Error("Pi JSON record exceeded the size limit."));
+      dropping = true;
+    }
+  }
+  const data = chunk => consume(typeof chunk === "string" ? chunk : decoder.write(chunk));
+  const end = () => { consume(decoder.end()); if (buffer && !dropping) line(buffer); buffer = ""; close(); };
+  const error = err => report(err);
+  function close() {
+    if (closed) return;
+    closed = true;
+    stream.off("data", data); stream.off("end", end); stream.off("error", error);
+    buffer = "";
+  }
+  stream.on("data", data); stream.on("end", end); stream.on("error", error);
+  return { close };
+}
+
+export async function* lfLines(stream, maxBytes = 8 * 1024 * 1024) {
+  const decoder = new StringDecoder("utf8");
+  let buffer = "";
+  for await (const chunk of stream) {
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      let value = buffer.slice(0, index); buffer = buffer.slice(index + 1);
+      if (Buffer.byteLength(value, "utf8") > maxBytes) throw new Error("History record exceeded the size limit.");
+      if (value.endsWith("\r")) value = value.slice(0, -1);
+      yield value;
+    }
+    if (Buffer.byteLength(buffer, "utf8") > maxBytes) throw new Error("History record exceeded the size limit.");
+  }
+  buffer += decoder.end();
+  if (Buffer.byteLength(buffer, "utf8") > maxBytes) throw new Error("History record exceeded the size limit.");
+  if (buffer) yield buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
+}
+
+export class MessageAccumulator {
+  constructor(limit = 120) { this.limit = limit; this.messages = new Map(); this.partial = null; }
+  record(message, terminal = false, onlyIfMissing = false) {
+    if (!["user", "assistant"].includes(message?.role) || !Number.isFinite(message.timestamp)) return;
+    const content = message.content;
+    const text = typeof content === "string" ? content : Array.isArray(content)
+      ? content.filter(block => block?.type === "text").map(block => String(block.text ?? "")).join("\n") : "";
+    const error = message.role === "assistant" && message.stopReason === "error" && terminal;
+    const id = message.role + ":" + message.timestamp;
+    if (onlyIfMissing && this.messages.has(id)) return;
+    if (!text.trim() && !error) return;
+    this.messages.set(id, { id, role: message.role, at: message.timestamp, error,
+      text: text || "Pi 请求失败，请查看当前运行的诊断信息。" });
+    while (this.messages.size > this.limit) this.messages.delete(this.messages.keys().next().value);
+  }
+  handle(event) {
+    if (event.type === "message_start") {
+      if (event.message?.role === "assistant") this.partial = structuredClone(event.message);
+      this.record(event.message);
+    } else if (event.type === "message_update") {
+      // Compatibility with older fixtures/SDK emitters, without requiring that field.
+      if (event.message) { this.partial = structuredClone(event.message); this.record(this.partial); return; }
+      const update = event.assistantMessageEvent;
+      if (!this.partial || !update || !Number.isInteger(update.contentIndex) || update.contentIndex < 0 || update.contentIndex > 1024) return;
+      if (!Array.isArray(this.partial.content)) this.partial.content = [];
+      const index = update.contentIndex;
+      if (update.type === "text_start") this.partial.content[index] = { type: "text", text: "" };
+      else if (update.type === "text_delta") {
+        const block = this.partial.content[index];
+        if (block?.type !== "text") this.partial.content[index] = { type: "text", text: "" };
+        this.partial.content[index].text += String(update.delta ?? "");
+      } else if (update.type === "text_end") this.partial.content[index] = { type: "text", text: String(update.content ?? "") };
+      this.record(this.partial);
+    } else if (event.type === "message_end") {
+      this.record(event.message, true);
+      if (event.message?.role === "assistant") this.partial = null;
+    }
+  }
+}

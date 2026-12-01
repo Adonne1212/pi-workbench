@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f1ede5">
+  <title>Pi 工作台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace" id="workspace">
+    <aside class="sidebar" id="sidebar" aria-label="草稿与任务" tabindex="-1">
+      <div class="sidebar-brand">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">π</span><span class="brand-type"><b>Pi 书房</b><span>PERSONAL WORKSPACE</span></span></div>
+        <button class="icon-button mobile-close" id="hide-tasks" type="button" aria-label="关闭任务列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <button class="new-task" id="new-task" type="button" title="在当前对话写新消息"><span aria-hidden="true">＋</span>写新消息</button>
+      <div class="sidebar-title"><h2>工作目录</h2><span id="task-count" class="task-count">0</span></div>
+      <div class="filters" aria-label="筛选任务"><button type="button" id="filter-all" aria-pressed="true">全部</button><button type="button" id="filter-attention" aria-pressed="false">待处理 <span id="attention-count"></span></button><button type="button" id="filter-hidden" aria-pressed="false" hidden>已隐藏</button></div>
+      <label class="task-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="task-search" type="search" placeholder="查找任务" aria-label="查找任务"></label>
+      <div id="task-list" class="task-list"></div>
+      <div class="sidebar-footer">
+        <div class="project-location"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span id="project-dir"></span></div>
+        <div class="connection" id="connection" data-state="starting"><span class="connection-dot" aria-hidden="true"></span><span id="connection-label">正在连接</span></div>
+      </div>
+    </aside>
+    <main class="main" id="main-workspace" tabindex="-1">
+      <header class="pane-header">
+        <button class="icon-button mobile-tasks" type="button" id="show-tasks" aria-label="打开任务列表" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <div class="pane-context"><h1 id="workspace-title">工作台对话</h1><span id="pane-hint" class="pane-hint">先讨论，再发布</span></div>
+        <div class="header-controls"><div class="view-tabs" role="tablist" aria-label="工作区视图"><button type="button" id="overview-tab" role="tab" aria-selected="false" aria-controls="overview-panel" tabindex="-1">案头</button><button type="button" id="chat-tab" role="tab" aria-selected="true" aria-controls="chat-panel">对话</button><button type="button" id="task-tab" role="tab" aria-selected="false" aria-controls="task-panel">任务</button></div><button class="reading-toggle" id="reading-toggle" type="button" aria-pressed="false" title="隐藏目录与页边注">专注阅读</button></div>
+      </header>
+      <div id="notice" class="notice" hidden><p id="notice-message" role="status" aria-live="polite" aria-atomic="true"></p><div class="notice-actions"><button type="button" id="notice-action" class="text-button" hidden>查看语音说明</button><button type="button" id="notice-close" class="text-button" aria-label="关闭这条提示">关闭</button></div></div>
+      <section id="overview-panel" class="overview-panel" role="tabpanel" aria-labelledby="overview-tab" hidden><div id="overview-body" class="overview-body"></div></section>
+      <section id="chat-panel" class="chat-panel" role="tabpanel" aria-labelledby="chat-tab">
+        <div class="conversation" id="conversation" aria-label="工作台对话"><div class="timeline" id="timeline"></div></div>
+        <button type="button" id="new-messages" class="new-messages" hidden>有新内容，回到底部 ↓</button>
+        <div class="composer-zone"><div class="composer-width">
+          <div class="activity" id="activity" role="status" hidden><span class="activity-dot" aria-hidden="true"></span><span id="activity-label"></span><button type="button" id="compact-retry" class="text-button" hidden>重新整理</button></div>
+          <div id="correction-banner" class="input-banner" hidden><span id="correction-label"></span><button type="button" id="cancel-correction" class="text-button">取消更正</button></div>
+          <div id="transcript-pending" class="input-banner" hidden><span>转写已完成，你的输入有更新。</span><button type="button" id="insert-transcript" class="text-button">插入转写</button><button type="button" id="discard-transcript" class="text-button">舍弃转写</button></div>
+          <section id="voice-help" class="voice-help" aria-labelledby="voice-help-title" hidden><div class="voice-help-heading"><h2 id="voice-help-title">语音连接说明</h2><button type="button" id="voice-help-close" class="text-button" aria-label="关闭语音连接说明">关闭</button></div><p id="voice-help-message" role="status" aria-live="polite"></p><div class="voice-help-actions"><button type="button" id="voice-recheck" class="text-button">重新检查连接</button><span>检查不会开始录音，可以继续打字。</span></div></section>
+          <form id="composer" class="composer">
+            <label class="sr-only" for="prompt">给 Pi 发消息</label>
+            <textarea id="prompt" rows="2" maxlength="24000" placeholder="给 Pi 发消息…" title="Enter 发送，Shift + Enter 换行" aria-describedby="pane-hint" required></textarea>
+            <div class="composer-footer"><div class="composer-tools"><button type="button" id="voice-button" class="voice-button" aria-controls="voice-help" aria-expanded="false">语音输入</button><button type="button" id="voice-cancel" class="text-button" hidden>取消录音</button><button type="button" id="voice-help-toggle" class="text-button" aria-controls="voice-help" aria-expanded="false" hidden>查看原因</button><span id="voice-status" class="voice-status" role="status"></span></div><button class="send" id="send" type="submit" aria-label="发送消息" disabled>↑</button><button class="send stop" id="stop" type="button" aria-label="停止当前回复" hidden>■</button></div>
+          </form>
+          <div class="composer-caption" id="composer-caption" hidden><button type="button" id="message-edits-return" class="text-button" hidden>返回未发送的修改</button><button type="button" id="restore-draft" class="text-button" hidden>恢复原草稿</button></div>
+        </div></div>
+      </section>
+      <section id="task-panel" class="task-panel" role="tabpanel" aria-labelledby="task-tab" hidden><div class="folio-layout"><div class="detail-body" id="detail-body"></div><aside class="margin-notes" id="margin-notes" aria-label="页边注与文档目录"></aside></div></section>
+    </main>
+    <button id="scrim" class="scrim" type="button" aria-label="关闭任务列表" hidden></button>
+  </div>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# Local tooling and disposable test output
+node_modules/
+/scratch/
+/coverage/
+/outputs/
+*.log
+
+# Local profiles, credentials, and runtime state
+/.pi/
+/.codex/
+/.env
+/.env.*
+!/.env.example
+/.local/
+/workbench/
+/data/
+*.sqlite
+*.sqlite-*
+*.jsonl

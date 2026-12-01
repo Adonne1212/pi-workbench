@@ -1,0 +1,498 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
+import { captureArtifacts } from "./artifacts.mjs";
+
+const unfinished = new Set(["draft", "queued", "running", "paused", "interrupted", "blocked", "ready", "decision"]);
+const resumable = new Set(["paused", "interrupted", "blocked", "ready", "decision"]);
+const hideable = new Set(["draft", "paused", "interrupted", "blocked", "decision", "ready", "done"]);
+
+export function visibilityVersion(task) {
+  return JSON.stringify([task.status, task.revision ?? 1, task.run?.id ?? null,
+    task.report?.at ?? null, task.notes?.length ?? 0, Boolean(task.run?.stopUnconfirmed)]);
+}
+
+export function isTaskHidden(task) {
+  return hideable.has(task.status) && !task.run?.stopUnconfirmed && task.hiddenAtVersion === visibilityVersion(task);
+}
+
+// Stable across focus/presentation updates; changes whenever the reviewed evidence or
+// requirements change. The opaque token also covers notes omitted from public slices.
+export function reviewToken(task) {
+  return createHash("sha256").update(JSON.stringify([
+    task.status, task.revision ?? 1, task.run?.id ?? null, Boolean(task.run?.stopUnconfirmed),
+    task.report ?? null, task.notes ?? [],
+  ])).digest("hex");
+}
+
+export function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
+  }
+}
+
+function text(value, name, limit) {
+  if (typeof value !== "string" || !value.trim() || value.length > limit) {
+    throw new Error(name + " is required and must be at most " + limit + " characters.");
+  }
+  return value.trim();
+}
+
+function list(values, name, limit, required = false) {
+  if (!Array.isArray(values) || values.length > 12 || (required && !values.length)) {
+    throw new Error(name + " must contain " + (required ? "1" : "0") + " to 12 items.");
+  }
+  return [...new Set(values.map(value => text(value, name, limit)))];
+}
+
+function optionalText(value, name, limit) {
+  if (value === undefined || value === "") return "";
+  if (typeof value !== "string" || value.length > limit) throw new Error(name + " 内容无效或过长。");
+  return value.trim();
+}
+
+function revision(value) {
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error("需要有效的草稿版本。请刷新后重试。");
+  return value;
+}
+
+function selectedSkills(values = []) {
+  if (!Array.isArray(values) || values.length > 3) throw new Error("单个任务最多选择 3 个已有技能。");
+  const seen = new Set();
+  return values.map(value => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("技能记录无效。");
+    const id = text(value.id, "Skill id", 200);
+    if (seen.has(id)) throw new Error("同一技能不能重复选择。");
+    seen.add(id);
+    const file = text(value.path, "Skill path", 2000);
+    if (!isAbsolute(file) || !/^[0-9a-f]{64}$/i.test(value.hash ?? "")) throw new Error("技能路径或版本无效，请重新选择。");
+    return { id, path: file, hash: value.hash.toLowerCase(), name: text(value.name, "Skill name", 200) };
+  });
+}
+
+function savedWorkspace(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("需要已核对的项目目录。");
+  const result = {};
+  for (const key of ["cwd", "root", "project"]) {
+    result[key] = text(value[key], "Workspace " + key, 2000);
+    if (!isAbsolute(result[key])) throw new Error("项目目录必须是绝对路径。");
+  }
+  if (value.branch !== null && typeof value.branch !== "string") throw new Error("项目分支信息无效。");
+  if (value.commit !== null && typeof value.commit !== "string") throw new Error("项目版本信息无效。");
+  return { ...result, branch: value.branch, commit: value.commit, isolated: false };
+}
+
+function draftFields(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("草稿内容无效。");
+  if (!["read", "write"].includes(input.mode)) throw new Error("请选择只读或可写权限。");
+  const checks = list(input.checks ?? [], "Verification commands", 1000);
+  if (input.mode === "read" && checks.length) throw new Error("只读任务不能包含命令执行检查。");
+  return {
+    title: text(input.title, "Task title", 120),
+    objective: optionalText(input.objective, "目标", 8000),
+    acceptance: list(input.acceptance ?? [], "Acceptance criteria", 1000),
+    checks,
+    steps: list(input.steps ?? [], "Execution steps", 1600),
+    constraints: list(input.constraints ?? [], "Task constraints", 1200),
+    deliverables: list(input.deliverables ?? [], "Deliverables", 1000),
+    unresolved: list(input.unresolved ?? [], "Unresolved questions", 1000),
+    selectedSkills: selectedSkills(input.selectedSkills),
+    mode: input.mode, workspace: savedWorkspace(input.workspace), needsReview: true,
+  };
+}
+
+function requirePublishable(task) {
+  text(task.objective, "任务目标", 8000);
+  list(task.acceptance, "验收条件", 1000, true);
+  list(task.steps, "执行步骤", 1600, true);
+  list(task.deliverables, "交付内容", 1000, true);
+  if (task.unresolved.length) throw new Error("还有需要讨论的问题，请先解决后再发布。");
+}
+
+function noDuplicate(state, candidate, exceptId) {
+  const duplicate = Object.values(state.tasks).find(task => task.id !== exceptId &&
+    unfinished.has(task.status) && task.workspace.project === candidate.workspace.project &&
+    task.title.toLowerCase() === candidate.title.toLowerCase());
+  if (duplicate) throw new Error("同一项目已有同名未完成任务：" + duplicate.id);
+}
+
+function isolateWriter(state, task, directory) {
+  const conflict = Object.values(state.tasks).some(other => other.id !== task.id &&
+    other.status !== "draft" && unfinished.has(other.status) && other.mode === "write" &&
+    other.workspace.project === task.workspace.project && other.workspace.cwd === task.workspace.cwd);
+  if (task.mode === "write" && conflict) {
+    task.workspace = { ...task.workspace, cwd: join(directory, "worktrees", task.id), branch: "HEAD (detached)", isolated: true };
+  }
+}
+
+export class TaskStore {
+  constructor(directory) {
+    this.directory = directory;
+    mkdirSync(directory, { recursive: true });
+    this.db = new DatabaseSync(join(directory, "tasks.sqlite"));
+    this.db.exec("PRAGMA busy_timeout=5000");
+    this.db.exec("CREATE TABLE IF NOT EXISTS artifact_versions (task TEXT, run TEXT, position INTEGER, content BLOB NOT NULL, PRIMARY KEY(task, run, position))");
+    this.db.exec("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
+    this.db.exec("CREATE TABLE IF NOT EXISTS frontend (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL, kind TEXT NOT NULL)");
+    this.db.prepare("INSERT OR IGNORE INTO state VALUES (1, ?)").run(JSON.stringify({ version: 1, focus: null, tasks: {} }));
+    this.select = this.db.prepare("SELECT body FROM state WHERE id=1");
+    this.save = this.db.prepare("UPDATE state SET body=? WHERE id=1");
+  }
+
+  close() { this.db.close(); }
+
+  claimFrontend(pid, kind) {
+    const updating = () => existsSync(join(this.directory, "updates", "PI-WB-002", "install.lock"));
+    if (updating()) throw new Error("正在更新工作台，完成后再启动。");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (updating()) throw new Error("正在更新工作台，完成后再启动。");
+      const current = this.db.prepare("SELECT pid, kind FROM frontend WHERE id=1").get();
+      if (current && processAlive(current.pid)) {
+        throw new Error("Pi 工作台的" + (current.kind === "web" ? "网页" : "终端") + "入口正在使用。请先关闭该工作台入口。");
+      }
+      this.db.prepare("INSERT OR REPLACE INTO frontend VALUES (1, ?, ?)").run(pid, kind);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  releaseFrontend(pid) {
+    this.db.prepare("DELETE FROM frontend WHERE id=1 AND pid=?").run(pid);
+  }
+
+  read() {
+    const state = JSON.parse(this.select.get().body);
+    if (state.version !== 1) throw new Error("Unsupported Pi Workbench state version.");
+    return state;
+  }
+
+  update(edit) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const state = this.read();
+      const result = edit(state);
+      this.save.run(JSON.stringify(state));
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  create(input) {
+    return this.update(state => {
+      const title = text(input.title, "Task title", 120);
+      const objective = text(input.objective, "Task objective", 8000);
+      const acceptance = list(input.acceptance, "Acceptance criteria", 500, true);
+      const checks = list(input.checks ?? [], "Verification commands", 500);
+      const needsReview = input.needsReview ?? false;
+      if (!["read", "write"].includes(input.mode)) throw new Error("Choose read or write access.");
+      if (input.mode === "read" && checks.length) throw new Error("Verification commands require an execution task.");
+      const duplicate = Object.values(state.tasks).find(task =>
+        unfinished.has(task.status) && task.workspace.project === input.workspace.project &&
+        task.title.toLowerCase() === title.toLowerCase());
+      if (duplicate) throw new Error("An open task already has that title: " + duplicate.id);
+
+      const id = randomUUID().slice(0, 12);
+      const workspace = { ...input.workspace };
+      const conflictingWriter = Object.values(state.tasks).some(task =>
+        task.mode === "write" && task.status !== "draft" && unfinished.has(task.status) && task.workspace.project === workspace.project &&
+        task.workspace.cwd === workspace.cwd);
+      if (input.mode === "write" && conflictingWriter) {
+        workspace.cwd = join(this.directory, "worktrees", id);
+        workspace.branch = "HEAD (detached)";
+        workspace.isolated = true;
+      }
+      const now = Date.now();
+      const task = {
+        id, title, objective, acceptance, checks, needsReview, workspace, mode: input.mode,
+        status: "queued", priority: 0, createdAt: now, updatedAt: now,
+        notes: [], evidence: [], report: null, run: null, activity: "",
+      };
+      state.tasks[id] = task;
+      state.focus = id;
+      return task;
+    });
+  }
+
+  setVisibility(id, hidden, expectedVersion) {
+    return this.update(state => {
+      if (!Object.hasOwn(state.tasks,id)) throw new Error("任务不存在。");
+      const task = state.tasks[id];
+      if (expectedVersion !== visibilityVersion(task)) throw new Error("任务已有更新，请刷新后再整理。");
+      if (hidden) {
+        if (!hideable.has(task.status) || task.run?.stopUnconfirmed) throw new Error("正在执行或停止待确认的任务需保持可见。");
+        task.hiddenAtVersion = expectedVersion;
+      } else delete task.hiddenAtVersion;
+      return task;
+    });
+  }
+
+  createDraft(input) {
+    return this.update(state => {
+      const fields = draftFields(input);
+      noDuplicate(state, fields);
+      const now = Date.now();
+      const task = {
+        ...fields, id: randomUUID().slice(0, 12), workflowVersion: 2, revision: 1,
+        status: "draft", priority: 0, createdAt: now, updatedAt: now,
+        notes: [], evidence: [], report: null, reportHistory: [], run: null, activity: "等待讨论与发布",
+      };
+      state.tasks[task.id] = task;
+      state.focus = task.id;
+      return task;
+    });
+  }
+
+  updateDraft(id, expectedRevision, input) {
+    return this.update(state => {
+      revision(expectedRevision);
+      const task = state.tasks[id];
+      if (!task || task.status !== "draft") throw new Error("只能编辑尚未发布的草稿。");
+      if (task.revision !== expectedRevision) throw new Error("草稿已经更新，请刷新后再保存。");
+      if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("草稿内容无效。");
+      const fields = draftFields({ ...task, ...input });
+      noDuplicate(state, fields, id);
+      Object.assign(task, fields, { revision: task.revision + 1, updatedAt: Date.now() });
+      return task;
+    });
+  }
+
+  publishDraft(id, expectedRevision, authorization) {
+    return this.update(state => {
+      revision(expectedRevision);
+      // Only the server's user-action route calls this method; no model tool exposes it.
+      if (authorization?.source !== "web") throw new Error("请在工作台中确认并发布草稿。");
+      const task = state.tasks[id];
+      if (!task) throw new Error("找不到该草稿。");
+      if (task.status !== "draft") {
+        if (task.publishedRevision === expectedRevision) return task;
+        throw new Error("该草稿已发布，请刷新任务状态。");
+      }
+      if (task.revision !== expectedRevision) throw new Error("草稿版本已变化，请查看当前内容后发布。");
+      requirePublishable(task);
+      noDuplicate(state, task, task.id);
+      isolateWriter(state, task, this.directory);
+      task.publishedRevision = task.revision;
+      task.publication = { source: "web", at: Date.now(), revision: task.revision };
+      task.status = "queued";
+      task.activity = "已确认，等待执行";
+      task.updatedAt = Date.now();
+      state.focus = task.id;
+      return task;
+    });
+  }
+
+  control(action, id, value, options = {}) {
+    return this.update(state => {
+      const target = id || state.focus;
+      if (!target || !Object.hasOwn(state.tasks, target)) throw new Error("Choose a task from /tasks.");
+      const task = state.tasks[target];
+      const expectedReview = options?.expectedReview, clientActionId = options?.clientActionId;
+      if (expectedReview !== undefined && (typeof expectedReview !== "string" || !/^[a-f0-9]{64}$/.test(expectedReview) || !["accept", "note"].includes(action))) throw new Error("审核版本无效，请重新打开结果页面。");
+      if (clientActionId !== undefined && (typeof clientActionId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(clientActionId) || !["accept", "note", "priority"].includes(action))) throw new Error("操作编号无效，请重新打开表单。");
+      const fingerprint = clientActionId ? createHash("sha256").update(JSON.stringify([action, value, expectedReview ?? null])).digest("hex") : null;
+      const receipt = clientActionId && (task.controlReceipts || []).find(item => item.id === clientActionId);
+      if (receipt) {
+        if (receipt.fingerprint !== fingerprint) throw new Error("同一操作编号不能提交不同内容，请核对上次提交结果。");
+        return task;
+      }
+      if (expectedReview !== undefined) {
+        if (task.run?.stopUnconfirmed) throw new Error("工具进程尚未确认停止，不能提交审核。");
+        if (task.status !== "ready" || reviewToken(task) !== expectedReview) throw new Error("审核结果或要求已经更新，请查看最新结果后重新选择结论。");
+      }
+      switch (action) {
+        case "focus":
+          state.focus = task.id;
+          break;
+        case "resume":
+          if (task.status === "draft") throw new Error("草稿尚未发布，请先确认内容并发布。");
+          if (task.run?.stopUnconfirmed) throw new Error("上次工具进程尚未确认停止，不能重新执行。请先核对进程状态。");
+          if (isBranchBlock(task)) {
+            let actual;
+            try { actual = inspectWorkspace(task.workspace.cwd,task.mode); } catch {}
+            if (!actual || actual.project !== task.workspace.project || actual.branch !== task.workspace.branch ||
+              (actual.branch === "HEAD (detached)" && actual.commit !== task.workspace.commit))
+              throw new Error("请从任务详情核对并选择续做位置。");
+          }
+          if (resumable.has(task.status)) {
+            task.status = "queued";
+            task.activity = "Queued to resume from the saved workspace.";
+          } else if (!["queued", "running"].includes(task.status)) {
+            throw new Error("This task is already complete. Start a follow-up task for new work.");
+          }
+          state.focus = task.id;
+          break;
+        case "pause":
+          if (task.status === "running") {
+            task.run.stopRequested = true;
+            task.activity = "Pause requested. The worker still holds its slot.";
+          } else if (task.status === "queued") {
+            task.status = "paused";
+          } else {
+            throw new Error("Only a queued or running task can be paused.");
+          }
+          break;
+        case "priority":
+          if (!Number.isInteger(value) || value < -10 || value > 10) throw new Error("Priority must be an integer from -10 to 10.");
+          if (task.status !== "queued" && !resumable.has(task.status)) throw new Error("Priority applies to waiting tasks.");
+          task.priority = value;
+          break;
+        case "note":
+          if (!unfinished.has(task.status)) throw new Error("Start a follow-up task for new work.");
+          if (task.status === "draft") throw new Error("请编辑当前草稿，不要把新要求追加为执行补充。");
+          task.notes.push(text(value, "Task update", 4000));
+          break;
+        case "accept":
+          if (!["ready", "decision"].includes(task.status)) throw new Error("This task has no result to accept.");
+          if (task.workflowVersion === 2 && task.status !== "ready") throw new Error("需要先回答未决问题并继续任务，不能把待决定状态验收为完成。");
+          if (task.workflowVersion === 2 && (task.report?.notesDelivered ?? 0) < task.notes.length) {
+            throw new Error("还有补充指令未进入本次执行，请继续处理后再验收。");
+          }
+          if (task.run?.stopUnconfirmed) throw new Error("工具进程尚未确认停止，不能验收。");
+          task.accepted = { at: Date.now(), note: text(value, "Acceptance decision", 2000) };
+          if (task.report) task.report.reviewStatus = "accepted";
+          task.status = "done";
+          break;
+        default:
+          throw new Error("Unknown task action.");
+      }
+      if (clientActionId) task.controlReceipts = [...(task.controlReceipts || []), { id: clientActionId, fingerprint, at: Date.now() }];
+      if (task.hiddenAtVersion && !isTaskHidden(task)) delete task.hiddenAtVersion;
+      task.updatedAt = Date.now();
+      return task;
+    });
+  }
+
+  reserve() {
+    const current = Object.values(this.read().tasks);
+    if (!current.some(task => task.status === "queued") || current.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
+    return this.update(state => {
+      const tasks = Object.values(state.tasks);
+      if (tasks.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
+      const task = tasks.filter(task => task.status === "queued")
+        .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt)[0];
+      if (!task) return undefined;
+      const now = Date.now();
+      if (task.report) {
+        task.reportHistory ??= [];
+        task.reportHistory.push({ ...task.report, runId: task.report.runId ?? task.run?.id ?? null,
+          specRevision: task.report.specRevision ?? task.revision ?? 1 });
+        task.resumeCheckpoint = task.recovery?.blockedRun && task.recovery.blockedRun === task.run?.id
+          ? task.reportHistory.slice(0,-1).findLast(report => report.summary && report.outcome !== "blocked") || task.report
+          : task.report;
+        task.report = null;
+      }
+      task.status = "running";
+      task.activity = "Starting Pi worker.";
+      task.updatedAt = now;
+      task.run = { id: randomUUID(), startedAt: now, pid: null, stopRequested: false,
+        specRevision: task.revision ?? 1, notesAtStart: task.notes.length };
+      return task;
+    });
+  }
+
+  withRun(id, runId, edit) {
+    return this.update(state => {
+      const task = state.tasks[id];
+      if (!task || task.status !== "running" || task.run.id !== runId) return false;
+      const result = edit(task);
+      if (result === false) return false;
+      task.updatedAt = Date.now();
+      return true;
+    });
+  }
+
+  claim(id, runId, pid) {
+    return this.withRun(id, runId, task => {
+      if (task.run.pid !== null) return false;
+      task.run.pid = pid;
+      task.activity = "Preparing the project workspace.";
+    });
+  }
+
+  processState(id, runId, values) {
+    return this.withRun(id, runId, task => {
+      if (Number.isInteger(values.piPid) && values.piPid > 0) task.run.piPid = values.piPid;
+      if (Array.isArray(values.skillsLoaded)) task.run.skillsLoaded = values.skillsLoaded.map(({ id, path, hash, name, selectedHash, read, at }) =>
+        ({ id, path, name, selectedHash, hash: read?.complete && read.version === "verified" ? hash : null,
+          read: read ? { fromLine: read.fromLine, toLine: read.toLine, limit: read.limit, truncated: read.truncated,
+            complete: read.complete, version: read.version } : undefined, at, transport: "read" }));
+      if (values.stopUnconfirmed === true) task.run.stopUnconfirmed = true;
+      if (values.activity) task.activity = String(values.activity).slice(0, 500);
+    });
+  }
+
+  progress(id, runId, { activity, check, invalidate = false }) {
+    return this.withRun(id, runId, task => {
+      if (activity && !task.run.stopRequested) task.activity = activity;
+      if (invalidate) {
+        for (const item of task.evidence) {
+          if (item.runId === runId) item.superseded = true;
+        }
+      }
+      if (task.checks.includes(check) && !task.evidence.some(item =>
+        item.runId === runId && item.command === check && !item.superseded)) {
+        task.evidence.push({ runId, command: check, at: Date.now() });
+      }
+    });
+  }
+
+  finish(id, runId, report) {
+    return this.withRun(id, runId, task => {
+      const verified = task.checks.length > 0 && task.checks.every(command =>
+        task.evidence.some(item => item.runId === runId && item.command === command && !item.superseded));
+      const delivered = report.notesDelivered ?? task.run.notesAtStart ?? 0;
+      const pendingNotes = delivered < task.notes.length;
+      task.report = {
+        outcome: report.outcome, ...(report.blockReason === "workspace_changed" && {blockReason:report.blockReason}), summary: report.summary ?? "", next: report.next ?? "",
+        artifacts: report.artifacts ?? [], at: Date.now(), runId, specRevision: task.run.specRevision ?? task.revision ?? 1,
+        reviewStatus: "pending", notesDelivered: delivered, notesQueued: report.notesQueued ?? delivered,
+        reportedChecks: report.reportedChecks ?? [], limitations: report.limitations ?? [],
+      };
+      if (report.stopUnconfirmed) task.run.stopUnconfirmed = true;
+      if (pendingNotes) task.report.next = "Review the update received at the end of the run and continue.";
+      if (task.run.stopUnconfirmed) {
+        task.status = "blocked";
+        task.report.next = "工具进程未确认停止，执行槽保持锁定。请核对本次 Pi 进程及其子进程后再处理。";
+      }
+      else if (task.run.stopRequested) task.status = "paused";
+      else if (report.outcome === "interrupted") task.status = "interrupted";
+      else if (report.outcome === "blocked") task.status = "blocked";
+      else if (report.outcome === "decision") task.status = "decision";
+      else if (task.workflowVersion !== 2 && report.outcome === "complete" && verified && !task.needsReview && !pendingNotes) task.status = "done";
+      else task.status = "ready";
+      if (["ready", "done"].includes(task.status) && task.report.artifacts.length)
+        task.report.artifactStates = captureArtifacts(this.db, task);
+      task.activity = "";
+      task.run.endedAt = task.report.at;
+    });
+  }
+
+  reconcile(alive = processAlive) {
+    const task = Object.values(this.read().tasks).find(item => item.status === "running");
+    if (!task) return;
+    if (task.run.pid ? alive(task.run.pid) : Date.now() - task.run.startedAt < 20_000) return;
+    this.withRun(task.id, task.run.id, current => {
+      if (current.run.pid !== task.run.pid) return false;
+      current.status = current.run.stopRequested ? "paused" : "interrupted";
+      if (current.run.piPid) {
+        current.run.stopUnconfirmed = true;
+        current.status = "blocked";
+      }
+      current.activity = "The worker stopped. Review the saved workspace before continuing.";
+      current.run.endedAt = Date.now();
+    });
+  }
+}

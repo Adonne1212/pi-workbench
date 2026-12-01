@@ -16,7 +16,7 @@ npm.cmd run preview
 
 ## 接入自己的 Pi
 
-先安装 Git 和 Pi CLI，在终端运行一次 `pi`，完成自己的模型配置。查阅 PDF 文字页需要 PATH 上的 Poppler 工具 `pdftotext`。语音需要单独配置兼容的本地语音适配器。[Pi 安装与模型配置](https://github.com/earendil-works/pi/tree/main/packages/coding-agent)
+先安装 Git 和 Pi CLI，在终端运行一次 `pi`，完成自己的模型配置。查阅 PDF 文字页需要 PATH 上的 Poppler 工具 `pdftotext`。Windows 上可运行 `pdftotext -v` 核对输出中的 `The Poppler Developers`。如果输出指向 XpdfReader，将 Poppler 的 `bin` 目录放到 PATH 前面再启动工作台。语音需要单独配置兼容的本地语音适配器。[Pi 安装与模型配置](https://github.com/earendil-works/pi/tree/main/packages/coding-agent)
 
 ~~~powershell
 npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.0

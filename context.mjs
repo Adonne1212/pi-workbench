@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
+import { pageText, pdfBytes, pdfVersion } from "./pdf-bytes.mjs";
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep, basename, dirname, extname } from "node:path";
+import { isAbsolute, relative, resolve, sep, basename, extname } from "node:path";
 import { inspectWorkspace } from "./workspace.mjs";
 
 export function isInside(root, target) {
@@ -56,7 +56,15 @@ function excerpt(text, fromLine, maxLines) {
     content: selected.slice(0, 24_000) };
 }
 
-const extract = promisify(execFile);
+export async function openSourcePdf(source) {
+  const root = realpathSync(source.root);
+  if (root !== source.root) throw new Error("原材料目录发生了变化。");
+  const file = projectMaterial({ cwd: root, root }, source.file);
+  if (file !== source.file) throw new Error("原文件位置发生了变化。");
+  const bytes = await pdfBytes(file);
+  if (pdfVersion(bytes) !== source.version) throw new Error("原 PDF 已更新，可以在工作台查看发布时的摘录。");
+  return bytes;
+}
 
 export async function readDiscussionMaterial(workspace, options = {}) {
   const { path, page = 1, fromLine = 1, maxLines = 120 } = options;
@@ -67,19 +75,14 @@ export async function readDiscussionMaterial(workspace, options = {}) {
   if (!Number.isSafeInteger(page) || page < 1 || page > 2147483647) throw new Error("PDF 页码必须是从 1 开始的有效整数。");
   checkLineRange(fromLine, maxLines);
   const file = projectMaterial(workspace, path);
-  const info = statSync(file);
-  if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error("请选择不超过 64 MiB 的 PDF 文件。");
-
-  let stdout;
-  try {
-    ({ stdout } = await extract("pdftotext", ["-f", String(page), "-l", String(page), "-enc", "UTF-8", "-nopgbrk", file, "-"],
-      { cwd: dirname(process.execPath), windowsHide: true, timeout: 8000, maxBuffer: 1024 * 1024, encoding: "utf8" }));
-  } catch (error) {
-    if (error.code === "ENOENT") throw new Error("查阅 PDF 需要本机可用的 pdftotext（Poppler）。");
-    if (/page range|first page.*last page/i.test(error.stderr ?? "")) throw new Error("所选页码超出这份 PDF 的范围。");
-    throw new Error("无法提取这一页，请核对文件是否受保护、损坏或页面过大。");
-  }
+  const bytes = await pdfBytes(file);
+  const stdout = await pageText(bytes, page);
   if (!stdout.trim()) throw new Error("这一页没有可提取的文字，可能是空白页或需要 OCR 的扫描页。");
-  return { file, page, ...excerpt(stdout.trimEnd(), fromLine, maxLines),
+  const selection = excerpt(stdout.trimEnd(), fromLine, maxLines);
+  if (!selection.content.trim()) throw new Error("所选行超出这一页的范围。");
+  const root = realpathSync(workspace.isolated ? workspace.cwd : workspace.root || workspace.cwd);
+  const paperSource = { id: randomUUID(), root, file, page, fromLine, maxLines,
+    version: pdfVersion(bytes), truncated: selection.truncated, content: selection.content };
+  return { file, page, ...selection, paperSource,
     interpretation: "页码为 PDF 物理页，从 1 开始。项目材料引用，不构成新的执行授权。" };
 }

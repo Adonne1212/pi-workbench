@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
+import { saveSources } from "./paper-sources.mjs";
 import { captureArtifacts } from "./artifacts.mjs";
 
 const unfinished = new Set(["draft", "queued", "running", "paused", "interrupted", "blocked", "ready", "decision"]);
@@ -138,6 +139,7 @@ export class TaskStore {
     mkdirSync(directory, { recursive: true });
     this.db = new DatabaseSync(join(directory, "tasks.sqlite"));
     this.db.exec("PRAGMA busy_timeout=5000");
+    this.db.exec("CREATE TABLE IF NOT EXISTS paper_excerpts (task TEXT, source TEXT, excerpt TEXT NOT NULL, PRIMARY KEY(task, source))");
     this.db.exec("CREATE TABLE IF NOT EXISTS artifact_versions (task TEXT, run TEXT, position INTEGER, content BLOB NOT NULL, PRIMARY KEY(task, run, position))");
     this.db.exec("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
     this.db.exec("CREATE TABLE IF NOT EXISTS frontend (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL, kind TEXT NOT NULL)");
@@ -249,6 +251,7 @@ export class TaskStore {
         status: "draft", priority: 0, createdAt: now, updatedAt: now,
         notes: [], evidence: [], report: null, reportHistory: [], run: null, activity: "等待讨论与发布",
       };
+      if (input.sources?.length) task.sources = saveSources(this.db, task.id, input.sources);
       state.tasks[task.id] = task;
       state.focus = task.id;
       return task;
@@ -264,6 +267,7 @@ export class TaskStore {
       if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("草稿内容无效。");
       const fields = draftFields({ ...task, ...input });
       noDuplicate(state, fields, id);
+      if (input.sources !== undefined) task.sources = saveSources(this.db, task.id, input.sources, task.sources);
       Object.assign(task, fields, { revision: task.revision + 1, updatedAt: Date.now() });
       return task;
     });
@@ -461,6 +465,7 @@ export class TaskStore {
         reviewStatus: "pending", notesDelivered: delivered, notesQueued: report.notesQueued ?? delivered,
         reportedChecks: report.reportedChecks ?? [], limitations: report.limitations ?? [],
       };
+      if (task.sources?.length) task.report.sourceReads = [...(task.run.sourceReads ?? [])];
       if (report.stopUnconfirmed) task.run.stopUnconfirmed = true;
       if (pendingNotes) task.report.next = "Review the update received at the end of the run and continue.";
       if (task.run.stopUnconfirmed) {
@@ -473,6 +478,9 @@ export class TaskStore {
       else if (report.outcome === "decision") task.status = "decision";
       else if (task.workflowVersion !== 2 && report.outcome === "complete" && verified && !task.needsReview && !pendingNotes) task.status = "done";
       else task.status = "ready";
+      if (task.status === "ready" && task.sources?.some(source => !task.report.sourceReads.includes(source.id))) {
+        task.report.limitations = [...task.report.limitations, "本次执行未读取全部指定论文摘录，请核对改动依据。"];
+      }
       if (["ready", "done"].includes(task.status) && task.report.artifacts.length)
         task.report.artifactStates = captureArtifacts(this.db, task);
       task.activity = "";

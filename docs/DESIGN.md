@@ -22,4 +22,4 @@
 
 - 消息旁的编辑、取消、键盘重发参考 [LibreChat 的消息操作](https://www.librechat.ai/docs/features/message_actions)。当前路径和版本箭头的语义参考 [assistant-ui 的消息分支](https://www.assistant-ui.com/docs/guides/branching)。工作台通过 [Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md) 的 `fork` 和 `switch_session` 选择模型上下文。
 
-- 仓内截取的视觉样例使用模拟任务。[桌面案头](design/overview-desktop.png)
+- 仓内截取的视觉样例使用模拟任务。[桌面案头](design/overview-desktop.png) · [390 px 简报](design/brief-mobile.png)

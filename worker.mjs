@@ -27,16 +27,24 @@ export async function executePi(store, task, cwd, {
   const agentDir = process.env.PI_WORKBENCH_AGENT_DIR;
   if (!cli || !model || !agentDir) throw new Error("请通过工作台启动器启动，以加载已确认的模型和目录配置。");
   const skills = await verifySelectedSkills(task.selectedSkills ?? [], { agentDir });
+  const tools = ["read", "grep", "find", "ls"];
+  if (task.mode === "write") tools.push("bash", "edit", "write");
+  if (task.sources?.length) tools.push("workbench_source");
   const args = [
     cli, "--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp",
     "--no-skills", "--no-prompt-templates", "--session-dir", sessionDir, "--continue", "--model", model,
-    "--tools", task.mode === "write" ? "read,grep,find,ls,bash,edit,write" : "read,grep,find,ls",
+    "--tools", tools.join(","),
   ];
   for (const skill of skills) args.push("--skill", skill.path);
   const compaction = join(agentDir, "extensions", "strata-compaction.ts");
   if (existsSync(compaction)) args.push("--extension", compaction);
-  const child = spawnOwnedPi(args, { cwd });
   const runId = task.run.id;
+  const env = { ...process.env };
+  if (task.sources?.length) {
+    args.push("--extension", fileURLToPath(new URL("./worker-sources.ts", import.meta.url)));
+    Object.assign(env, { PI_WORKBENCH_HOME: store.directory, PI_WORKBENCH_TASK_ID: task.id, PI_WORKBENCH_RUN_ID: runId });
+  }
+  const child = spawnOwnedPi(args, { cwd, env });
   store.processState(task.id, runId, { piPid: child.pid });
 
   return new Promise((resolveRun, rejectRun) => {

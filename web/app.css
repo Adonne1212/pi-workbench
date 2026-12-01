@@ -753,3 +753,9 @@ button:disabled { opacity:.65; }
   .review-form .form-actions { align-items:stretch; }
   .review-form .form-actions .primary { flex:1 1 100%; }
 }
+
+.paper-sources { display: grid; gap: .5rem; }
+.source-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; overflow-wrap: anywhere; }
+.source-reader { width: min(48rem, 100%); margin: 4vh auto; padding: 1.5rem; }
+.source-reader h1 { font-size: 1.65rem; overflow-wrap: anywhere; }
+.source-reader pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.75; }

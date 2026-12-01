@@ -22,6 +22,8 @@
 | [`store.mjs`](../store.mjs)、[`worker.mjs`](../worker.mjs)、[`worker-process.mjs`](../worker-process.mjs) | SQLite 保存任务版本、证据、审核和执行槽。执行器用任务会话运行原生 Pi。Windows 停止未确认时保留执行槽 |
 | [`workspace.mjs`](../workspace.mjs)、[`history.mjs`](../history.mjs)、[`skills.mjs`](../skills.mjs)、[`voice.mjs`](../voice.mjs) | 项目定位、按项目查历史、技能选择与装载证据、现有语音桥接 |
 
+论文页由 [材料查阅](../context.mjs) 提取，[摘录登记](../paper-sources.mjs) 将选段与草稿修订关联。[执行器工具](../worker-sources.ts) 按运行编号读取已发布的材料，[阅读页](../paper-view.mjs) 用同一版本打开原件。
+
 ### 数据与运行边界
 
 - 每个工作台数据目录只由一个前台入口使用。默认数据目录是 Pi 用户目录下的 `workbench`，可用 `PI_WORKBENCH_HOME` 指定独立测试目录。批准的发布会进入执行队列。启动日常入口前先核对已排队和执行中的任务。

@@ -26,6 +26,7 @@ export function fieldsFromTask(task, directory = "") {
     mode: task?.mode === "write" ? "write" : "read",
     acceptance: lines(task?.acceptance), checks: lines(task?.checks), steps: lines(task?.steps),
     constraints: lines(task?.constraints), deliverables: lines(task?.deliverables),
+    sourceIds: (task?.sources ?? []).map(source => source.id),
     unresolved: lines(task?.unresolved), selectedSkills: [...(task?.selectedSkills ?? [])],
   };
 }
@@ -35,6 +36,7 @@ export function draftPayload(fields) {
     directory: String(fields.directory ?? "").trim(), mode: fields.mode === "write" ? "write" : "read",
     acceptance: splitLines(fields.acceptance), checks: splitLines(fields.checks), steps: splitLines(fields.steps),
     constraints: splitLines(fields.constraints), deliverables: splitLines(fields.deliverables),
+    ...(fields.sourceIds ? { sourceIds: [...fields.sourceIds] } : {}),
     unresolved: splitLines(fields.unresolved), selectedSkills: [...(fields.selectedSkills ?? [])],
   };
 }

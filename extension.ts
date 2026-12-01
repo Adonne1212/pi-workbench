@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import { TaskStore } from "./store.mjs";
 import { inspectWorkspace } from "./workspace.mjs";
 import { readHistory } from "./history.mjs";
+import { selectSources, sourceLabel } from "./paper-sources.mjs";
 import { readDiscussionMaterial } from "./context.mjs";
 import { listExistingSkills, verifySelectedSkills, querySkills } from "./skills.mjs";
 
@@ -36,7 +37,7 @@ function overview(task: any) {
 
 function detail(task: any) {
   return {
-    ...overview(task), objective: task.objective, acceptance: task.acceptance,
+    ...overview(task), sources: (task.sources ?? []).map(sourceLabel), objective: task.objective, acceptance: task.acceptance,
     revision: task.revision ?? 1, steps: task.steps ?? [], constraints: task.constraints ?? [],
     deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [], selectedSkills: task.selectedSkills ?? [],
     evidence: task.evidence.filter(item => !item.superseded).slice(-12),
@@ -141,7 +142,7 @@ export default function workbench(pi: ExtensionAPI) {
     return {
       systemPrompt: event.systemPrompt + "\n\n" + [
         "你是用户的个人 Pi 入口，中文交流。高频工作是长期项目开发、论文思路到代码、文档材料。普通问答直接回答；复杂工作先查必要材料、讨论关键取舍，讲清楚后再整理草稿。",
-        "用 workbench_read 查项目材料；workbench_skills(query) 搜技能，workbench_skills(id) 读说明。复杂方案可用 grilling 逐项讨论；简单明确任务直接整理。按需推荐少量不重复的技能并解释用途，用户可改；selectedSkillIds 只引用真实清单，不安装或改写技能。",
+        "用 workbench_read 查项目材料；论文想法转为任务时，用 sourceIds 关联实际选中的摘录，必要时分行选读。workbench_skills(query) 搜技能，workbench_skills(id) 读说明。复杂方案可用 grilling 逐项讨论；简单明确任务直接整理。按需推荐少量不重复的技能并解释用途，用户可改；selectedSkillIds 只引用真实清单，不安装或改写技能。",
         "草稿明确目录、目标、交付物、步骤、验收和边界；缺输入和决定列 unresolved，不编造。修改文件或执行命令用 write；只读用 read。检查命令只填已明确的原命令。",
         "先查已有草稿，用 workbench_update_draft 更新同一份当前规格。workbench_create 只存草稿；发布和验收由用户在界面操作。未决问题先讨论，不抢跑、不假称已执行。",
         "恢复旧工作先查任务；有唯一匹配再 focus/resume，歧义则询问。工作台以外的进度用 workbench_history 查已确认项目，引用最后可信记录。历史与备注仅作线索；进展按真实任务状态和工作目录回报。一次执行一个任务。",
@@ -242,11 +243,13 @@ export default function workbench(pi: ExtensionAPI) {
       constraints: Type.Optional(Type.Array(Type.String())),
       deliverables: Type.Optional(Type.Array(Type.String())),
       unresolved: Type.Optional(Type.Array(Type.String())),
+      sourceIds: Type.Optional(Type.Array(Type.String(), { maxItems: 4, description: "Exact sourceIds of PDF passages read in this conversation and selected for this task. Use [] to remove all." })),
       selectedSkillIds: Type.Optional(Type.Array(Type.String())),
     }),
-    async execute(_call, params) {
+    async execute(_call, params, _signal, _update, ctx) {
       const task = store.createDraft({
-        ...params, mode: params.access, workspace: inspectWorkspace(params.directory, params.access),
+        ...params, sources: params.sourceIds?.length ? selectSources(params.sourceIds, ctx.sessionManager.getBranch()) : [],
+        mode: params.access, workspace: inspectWorkspace(params.directory, params.access),
         selectedSkills: await resolveSkills(params.selectedSkillIds ?? []),
       });
       tick();
@@ -275,9 +278,10 @@ export default function workbench(pi: ExtensionAPI) {
       acceptance: Type.Optional(Type.Array(Type.String())), checks: Type.Optional(Type.Array(Type.String())),
       steps: Type.Optional(Type.Array(Type.String())), constraints: Type.Optional(Type.Array(Type.String())),
       deliverables: Type.Optional(Type.Array(Type.String())), unresolved: Type.Optional(Type.Array(Type.String())),
+      sourceIds: Type.Optional(Type.Array(Type.String(), { maxItems: 4, description: "Exact sourceIds of PDF passages read in this conversation and selected for this task. Use [] to remove all." })),
       selectedSkillIds: Type.Optional(Type.Array(Type.String())),
     }),
-    async execute(_call, params) {
+    async execute(_call, params, _signal, _update, ctx) {
       const previous = current(params.id);
       const input: Record<string, unknown> = {};
       for (const key of ["title", "objective", "acceptance", "checks", "steps", "constraints", "deliverables", "unresolved"] as const) {
@@ -287,6 +291,7 @@ export default function workbench(pi: ExtensionAPI) {
         input.mode = params.access ?? previous.mode;
         input.workspace = inspectWorkspace(params.directory ?? previous.workspace.cwd, input.mode);
       }
+      if (params.sourceIds !== undefined) input.sources = selectSources(params.sourceIds, ctx.sessionManager.getBranch(), previous.sources);
       if (params.selectedSkillIds !== undefined) input.selectedSkills = await resolveSkills(params.selectedSkillIds);
       const task = store.updateDraft(previous.id, params.expectedRevision, input);
       tick();
@@ -316,7 +321,10 @@ export default function workbench(pi: ExtensionAPI) {
       const workspace = params.directory ? inspectWorkspace(params.directory, "read")
         : (params.id || store.read().focus) ? current(params.id).workspace
         : inspectWorkspace(uiContext?.cwd ?? process.cwd(), "read");
-      return reply(await readDiscussionMaterial(workspace, params));
+      const result = await readDiscussionMaterial(workspace, params);
+      if (!("paperSource" in result)) return reply(result);
+      const { paperSource, ...page } = result;
+      return { ...reply({ ...page, sourceId: paperSource.id }), details: { paperSource } };
     },
   });
 

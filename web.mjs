@@ -9,6 +9,8 @@ import { TaskStore, reviewToken, isTaskHidden, visibilityVersion } from "./store
 import { inspectDelivery, deliverDocument, recoveryOptions, recoverTask } from "./handoff.mjs";
 import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
 import { createJsonLineReader, MessageAccumulator } from "./rpc-stream.mjs";
+import { selectSources, sourceLabel } from "./paper-sources.mjs";
+import { servePaperSource } from "./paper-view.mjs";
 import { serveArtifact } from "./artifacts.mjs";
 import { compactionUpdate } from "./compaction.mjs";
 import { listExistingSkills, verifySelectedSkills } from "./skills.mjs";
@@ -224,7 +226,7 @@ export function publicTask(task) {
     mode: task.mode, activity: task.activity, acceptance: task.acceptance, checks: task.checks,
     revision: task.revision ?? 1, workflowVersion: task.workflowVersion ?? 1,
     steps: task.steps ?? [], constraints: task.constraints ?? [], deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [],
-    selectedSkills: task.selectedSkills ?? [],
+    sources: (task.sources ?? []).map(sourceLabel), selectedSkills: task.selectedSkills ?? [],
     updatedAt: task.updatedAt, createdAt: task.createdAt, report,
     reportHistory: (task.reportHistory ?? []).filter((item, index, history) => index >= history.length - 5 || item.artifactStates?.includes("saved")),
     accepted: task.accepted, reviewToken: reviewToken(task),
@@ -237,7 +239,7 @@ export function publicTask(task) {
   };
 }
 
-const draftKeys = new Set(["title", "objective", "directory", "mode", "acceptance", "checks", "steps", "constraints", "deliverables", "unresolved", "selectedSkills"]);
+const draftKeys = new Set(["title", "objective", "directory", "mode", "acceptance", "checks", "steps", "constraints", "deliverables", "unresolved", "selectedSkills", "sourceIds"]);
 function draftInput(patch, runtime, previous) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("草稿内容无效。");
   if (Object.keys(patch).some(key => !draftKeys.has(key))) throw new Error("草稿含有不支持的字段，请刷新页面后重试。");
@@ -248,6 +250,10 @@ function draftInput(patch, runtime, previous) {
     input.workspace = inspectWorkspace(patch.directory ?? previous?.workspace.cwd ?? process.cwd(), input.mode);
   }
   delete input.directory;
+  if (Object.hasOwn(patch, "sourceIds")) {
+    input.sources = selectSources(patch.sourceIds, [], previous?.sources);
+    delete input.sourceIds;
+  }
   if (Object.hasOwn(patch, "selectedSkills")) input.selectedSkills = verifySelectedSkills(patch.selectedSkills, runtime)
     .map(({ id, name, path, hash }) => ({ id, name, path, hash }));
   return input;
@@ -298,6 +304,9 @@ export async function openWebWorkbench(runtime, port = 4173) {
           messages: versions.decorate((versions.pending?.visible || Array.from(conversation.messages.values()))
             .slice().sort((a, b) => a.at - b.at).slice(-100)),
           voice: await voice.status() });
+      } else if (req.method === "GET" && /^\/api\/tasks\/[\w-]+\/sources\/[\w-]+\/(excerpt|pdf)$/.test(url.pathname)) {
+        const [, , , taskId, , sourceId, kind] = url.pathname.split("/");
+        await servePaperSource(res, store, taskId, sourceId, kind === "pdf");
       } else if (req.method === "GET" && url.pathname === "/api/skills") {
         json(200, listExistingSkills(runtime));
       } else if (req.method === "GET" && url.pathname === "/api/voice/status") {

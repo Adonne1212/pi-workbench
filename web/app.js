@@ -709,7 +709,8 @@ function recordFor(task) {
   const record = { id, revision: task?.revision ?? 1, fields: base, dirty: false, savedAt: null };
   if (saved?.fields && typeof saved.fields === "object" && saved.dirty) {
     for (const key of Object.keys(base)) {
-      if (key === "selectedSkills" && Array.isArray(saved.fields[key])) record.fields[key] = saved.fields[key].filter(item => item && typeof item.id === "string");
+      if (key === "sourceIds" && Array.isArray(saved.fields[key])) record.fields[key] = base.sourceIds.filter(id => saved.fields[key].includes(id));
+      else if (key === "selectedSkills" && Array.isArray(saved.fields[key])) record.fields[key] = saved.fields[key].filter(item => item && typeof item.id === "string");
       else if (typeof saved.fields[key] === "string") record.fields[key] = saved.fields[key].slice(0, key === "objective" ? 8000 : 12000);
     }
     record.revision = Number.isInteger(saved.revision) ? saved.revision : record.revision; record.dirty = true;
@@ -853,6 +854,26 @@ function buildSkills(record) {
   });
   search.addEventListener("input", render); details.append(note, error, search, browse, reload, list); render(); return { node: details, render };
 }
+function appendSources(parent, task, { selected, change } = {}) {
+  const group = el("div", "paper-sources");
+  for (const source of task?.sources ?? []) {
+    if (selected && !change && !selected.includes(source.id)) continue;
+    const row = el("div", "source-row"), link = el("a", "artifact-link", source.name + " · 第 " + source.page + " 页");
+    link.href = "/api/tasks/" + encodeURIComponent(task.id) + "/sources/" + encodeURIComponent(source.id) + "/excerpt";
+    link.target = "_blank"; link.rel = "noopener noreferrer";
+    if (change) {
+      const box = el("input"); box.type = "checkbox"; box.checked = selected.includes(source.id);
+      box.setAttribute("aria-label", "附上" + link.textContent);
+      box.addEventListener("change", () => change(source.id, box.checked)); row.append(box);
+    }
+    row.append(link);
+    if (task.report?.sourceReads) row.append(el("span", "muted small",
+      task.report.sourceReads.includes(source.id) ? "本轮已读取" : "本轮暂无读取记录"));
+    group.append(row);
+  }
+  if (group.children.length) parent.append(section("论文依据", group));
+}
+
 function buildDraft(record) {
   const root = el("div", "task-content draft-content"), top = el("div", "task-heading");
   top.append(statusPill({ status: "draft" }), el("h2", "", record.id === "NEW" ? "写一份任务草稿" : "确认本次任务"));
@@ -866,6 +887,13 @@ function buildDraft(record) {
   const pair = el("div", "form-grid");
   pair.append(bind("deliverables", "交付内容", { rows: 3, placeholder: "每行一项，例如：修改后的 DOCX 文件" }), bind("acceptance", "验收条件", { rows: 3, placeholder: "每行一项，写出怎样确认结果正确" }));
   fields.append(pair, bind("steps", "执行步骤", { rows: 4, placeholder: "每行一步，按实际执行顺序填写" }));
+  appendSources(fields, state.tasks.find(task => task.id === record.id), {
+    selected: record.fields.sourceIds, change(id, checked) {
+      const ids = new Set(record.fields.sourceIds);
+      if (checked) ids.add(id); else ids.delete(id);
+      record.fields.sourceIds = [...ids]; record.dirty = true; persistDraft(record); refreshDraftReadiness();
+    },
+  });
   const boundaries = disclosure("工作范围与检查方式");
   boundaries.append(bind("directory", "工作目录", { single: true, maxLength: 2000, placeholder: "绝对路径" }));
   const modeField = el("div", "field"), modeLabel = el("label", "", "本次权限"), mode = el("select");
@@ -924,6 +952,7 @@ function draftBrief(record) {
   const intro = el("p", "brief-caption", "任务简报 · " + (record.dirty ? "含本机未保存的修改" : "讨论确认后由你发布")); root.append(intro);
   const requirements = el("div", "draft-readiness brief-readiness"); requirements.setAttribute("aria-label", "发布前检查"); root.append(requirements);
   root.append(editableBriefSection(record,"objective","要完成什么", markdown(spec.objective || "目标尚待讨论")));
+  appendSources(root, state.tasks.find(task => task.id === record.id), { selected: record.fields.sourceIds });
   if (spec.unresolved.length) { const questions = editableBriefSection(record,"unresolved","发布前需要讨论", plainList(spec.unresolved)); questions.classList.add("report-limitations"); root.append(questions); }
   const outcomes = el("div", "brief-grid");
   for (const [key, title] of [["deliverables", "你会收到"], ["acceptance", "怎样判断完成"]]) if (spec[key].length) outcomes.append(editableBriefSection(record,key,title,plainList(spec[key])));
@@ -1231,6 +1260,7 @@ function resultView(task) {
   if (task.accepted?.note) root.append(section("审核记录", markdown(task.accepted.note)));
   if (report?.rawSummary) root.append(disclosure("原始执行回报", markdown(report.rawSummary)));
   if (task.activity && !executing && report?.summary) root.append(disclosure("执行进展记录", markdown(task.activity)));
+  appendSources(root, task);
   const spec = disclosure("完整要求与执行步骤", markdown(task.objective));
   for (const [key, title, ordered] of [["deliverables", "交付内容"], ["steps", "执行步骤", true], ["acceptance", "验收条件"], ["constraints", "范围与停止条件"], ["checks", "固定检查命令"]]) {
     if (task[key]?.length) spec.append(el("h4", "", title), plainList(task[key], ordered));

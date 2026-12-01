@@ -1,0 +1,25 @@
+name: Windows regression
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25.9.0
+      - name: Install the tested Pi CLI and PDF extractor
+        shell: pwsh
+        run: |
+          npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Get-Command pdftotext -ErrorAction SilentlyContinue)) {
+            choco install poppler --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          pdftotext -v
+      - name: Run the workbench suite
+        run: npm.cmd test

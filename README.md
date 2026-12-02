@@ -1,5 +1,7 @@
 # Pi 工作台 · 书房
 
+[浏览项目介绍与界面截图](https://adonne1212.github.io/pi-workbench/) · [下载发行版](https://github.com/Adonne1212/pi-workbench/releases/latest)
+
 长期目标是借鉴 Personal Agent 与 Super Agent 的思想，构建覆盖专业工作和日常个人事务的统一入口。当前版本优先打通长期项目开发、论文思路到代码和文档材料的讨论、执行与审核；日常服务接入、完整个人长期记忆等能力仍需按实际需求逐步验证。
 
 ## 在本机试用

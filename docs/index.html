@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f4ec">
+  <meta name="description" content="Pi 书房是本地优先的个人 AI 工作台。在一个对话入口查阅论文、确认简报、执行项目任务，并用文件和检查回执审核成果。">
+  <title>Pi 书房 · 个人 AI 工作台</title>
+  <link rel="stylesheet" href="studyroom.css">
+</head>
+<body>
+  <a class="skip" href="#content">跳到正文</a>
+  <header class="wrap mast">
+    <a class="brand" href="./"><span class="mark" aria-hidden="true">π</span> Pi 书房</a>
+    <nav aria-label="主导航"><a href="#example">使用实例</a><a href="#start">本机试用</a><a class="repo" href="https://github.com/Adonne1212/pi-workbench">GitHub ↗</a></nav>
+  </header>
+  <main id="content">
+    <section class="wrap hero" aria-labelledby="hero-title">
+      <div class="intro">
+        <p class="kicker" lang="en">Pi Workbench</p>
+        <h1 id="hero-title">个人 AI<br>工作台<span class="dot">。</span></h1>
+        <p class="lead">给长期项目一间书房。在同一个对话里读材料、推敲想法，再把确认好的任务交给 Pi。回来时，文件、检查记录和上次的进度都在案头。</p>
+        <div class="links"><a class="primary" href="#start">在本机试用 <span>↓</span></a><a class="under" href="#example">看一个实例</a></div>
+      </div>
+      <figure class="desk">
+        <div class="desk-mat"><a href="design/overview-desktop.png" aria-label="打开案头界面原图"><img src="design/overview-desktop.png" alt="桌面案头将两项示例任务列在需要处理区，一项待审核，一项待发布。" width="1440" height="960"></a></div>
+        <figcaption><span>案头 / 桌面视图</span><span>示例任务 · 可看原图 ↗</span></figcaption>
+      </figure>
+    </section>
+    <section class="case" id="example" aria-labelledby="case-title">
+      <div class="wrap case-grid">
+        <div>
+          <p class="kicker">使用实例</p>
+          <h2 id="case-title">从一页论文，<br>到一处代码改动。</h2>
+          <p class="desc">在一次隔离项目实测中，Pi 读了《Deep Knowledge Tracing》第 2 页，把代码里的预测标签从“当前交互”改成“下一次交互”。这件小事经过了三步。</p>
+          <ol class="steps">
+            <li><h3>在对话里查原文</h3><p>指定 PDF 的物理页和代码目录。对话保留带行号的摘录，方便核对论文究竟说了什么。</p></li>
+            <li><h3>在简报里定范围</h3><p>选定摘录、交付文件和检查命令。待确认的问题先在讨论里解决，由你发布任务。</p></li>
+            <li><h3>拿着证据审结果</h3><p>这次只改了 <code>align.mjs</code>。原测试由失败变为通过，成果页记录了工作者读取的摘录和命令回执，最后一步留给人工审核。</p></li>
+          </ol>
+        </div>
+        <figure class="mobile"><a href="design/brief-mobile.png" aria-label="打开移动简报原图"><img src="design/brief-mobile.png" alt="移动端简报列出任务目标、论文第 2 页和预期交付物，底部可编辑或发布。" width="390" height="844" loading="lazy"></a><figcaption>移动简报 / 发布前核对论文依据</figcaption></figure>
+      </div>
+    </section>
+    <section class="wrap features" aria-labelledby="features-title"><h2 id="features-title">长期使用时，书房记住什么？</h2>
+      <div class="columns">
+        <article><h3>讨论的来路</h3><p>改写历史消息后，可以沿新版继续，也能切回原版。草稿与对话分开保存，整理上下文失败时可在原会话重试。</p></article>
+        <article><h3>项目的位置</h3><p>不同项目共用一个入口。任务记住工作目录、Git 分支和执行进度，打开详情也能随时回到原先关注的讨论。</p></article>
+        <article><h3>交付的版本</h3><p>从成果页打开文稿和代码，回看每轮留存的文件。缺少有效检查回执的命令会单独列出，供审核时复核。</p></article>
+      </div>
+    </section>
+    <section id="start" class="start"><div class="wrap start-grid"><div><p class="kicker">本机试用</p><h2>打开你的书房。</h2><p>已在 Windows 和 Node.js 25.9.0 验证。装好 Git 和 Node.js 后，在 PowerShell 运行以下命令，打开终端打印的网址。预览自带模拟任务。</p></div>
+      <div class="commands"><pre aria-label="PowerShell 预览命令"><code>git clone https://github.com/Adonne1212/pi-workbench.git
+cd pi-workbench
+npm.cmd run preview</code></pre><a href="https://github.com/Adonne1212/pi-workbench#接入自己的-pi">接入自己的 Pi 模型 ↗</a><a href="https://github.com/Adonne1212/pi-workbench/releases/latest">下载发行版 ↗</a></div>
+    </div></section>
+  </main>
+  <footer class="wrap"><span>π &nbsp; Pi 书房</span><a href="https://github.com/Adonne1212/pi-workbench/blob/main/docs/PROJECT.md">架构与代码地图 ↗</a></footer>
+</body>
+</html>

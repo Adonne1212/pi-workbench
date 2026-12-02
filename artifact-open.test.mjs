@@ -25,6 +25,7 @@ test("reported artifacts open directly from the workbench", async t => {
       mode: "read", steps: ["阅读材料"], acceptance: ["正文可读"], deliverables: ["目录和文稿"],
     });
     store.publishDraft(draft.id, draft.revision, { source: "web" });
+    store.control("priority", draft.id, 10);
     const run = store.reserve();
     assert.equal(run.id, draft.id);
     const documents = [folder, join(folder, document), "不存在.txt", "图.png"];

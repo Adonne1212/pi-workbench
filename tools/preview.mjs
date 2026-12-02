@@ -5,24 +5,32 @@ import { fileURLToPath } from "node:url";
 import { TaskStore } from "../store.mjs";
 import { openWebWorkbench } from "../web.mjs";
 
-function seedPreview(home, project) {
+function seedPreview(home, scratch) {
   const store = new TaskStore(home);
+  const workspaceFor = name => {
+    const cwd = join(scratch, name);
+    mkdirSync(cwd);
+    return { cwd, root: cwd, project: cwd, branch: null, commit: null };
+  };
   try {
-    const common = {
-      workspace: { cwd: project, root: project, project, branch: null, commit: null }, mode: "read",
-      objective: "用固定示例验证工作台的阅读与审核流程。",
-      deliverables: ["示例说明"], steps: ["阅读示例", "记录核对结果"],
-      acceptance: ["人工审核前显示待审核"], constraints: ["使用合成内容"],
-    };
-    const result = store.createDraft({ ...common, title: "预览 · 成果与审核" });
+    const notes = workspaceFor("论文笔记");
+    const code = workspaceFor("预测工具");
+    const writing = workspaceFor("组会材料");
+    const draft = (workspace, title, objective, deliverable, acceptance, unresolved = []) =>
+      store.createDraft({ workspace, title, objective, mode: "read", steps: [objective],
+        deliverables: [deliverable], acceptance: [acceptance], constraints: ["使用合成内容"], unresolved });
+
+    const result = draft(notes, "核对两篇论文的预测目标", "整理两篇示例论文的预测目标", "阅读笔记.md", "逐篇列出输入和预测目标");
     store.publishDraft(result.id, result.revision, { source: "web" });
     const run = store.reserve();
-    writeFileSync(join(project, "示例说明.md"), "# 示例说明\n\n这是隔离预览的合成文件。\n");
-    store.finish(result.id, run.run.id, { outcome: "ready", artifacts: ["示例说明.md"],
-      summary: "这是合成回报。你可以查看示例产物并填写审核依据。",
-      reportedChecks: [{ id: "AC-01", status: "NOT_RUN", evidence: "此处为固定示例。" }] });
-    store.createDraft({ ...common, title: "预览 · 任务简报" });
-    store.createDraft({ ...common, title: "预览 · 未决事项", unresolved: ["还需确认资料范围"] });
+    writeFileSync(join(notes.cwd, "阅读笔记.md"), "# 阅读笔记\n\n这是隔离预览的合成文件。示例 A 预测下一次作答，示例 B 预测本次耗时。\n");
+    store.finish(result.id, run.run.id, { outcome: "ready", artifacts: ["阅读笔记.md"],
+      summary: "两篇示例论文的预测目标已列在阅读笔记中，等待你核对。", reportedChecks: [] });
+
+    const queued = draft(code, "复核标签对齐的改动", "阅读已提交的差异和测试记录", "核对摘要", "举例说明输入与标签的对应关系");
+    store.publishDraft(queued.id, queued.revision, { source: "web" });
+    draft(notes, "整理下一次阅读提纲", "从笔记中提取待查问题", "阅读提纲", "问题有可追查的来源");
+    draft(writing, "确定组会汇报范围", "根据听众和时长拟定提纲", "汇报提纲", "每项议题标明预计用时", ["组会留给汇报的时间有多长？"]);
   } finally {
     store.close();
   }
@@ -30,11 +38,10 @@ function seedPreview(home, project) {
 
 export async function openPreview() {
   const scratch = mkdtempSync(join(tmpdir(), "pi-workbench-preview-"));
-  const home = join(scratch, "workbench"), project = join(scratch, "project"), agentDir = join(scratch, "agent");
+  const home = join(scratch, "workbench"), agentDir = join(scratch, "agent");
   try {
-    mkdirSync(project);
     mkdirSync(agentDir);
-    seedPreview(home, project);
+    seedPreview(home, scratch);
     const cli = fileURLToPath(new URL("../test/fixture-rpc-v2.mjs", import.meta.url));
     const app = await openWebWorkbench({ home, agentDir, cli, model: "preview/fixture-v2" }, 0);
     return { origin: app.origin, home, async close() {

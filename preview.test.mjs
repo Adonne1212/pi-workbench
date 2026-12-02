@@ -24,6 +24,9 @@ test("browser preview serves an isolated draft and result through the real HTTP 
     const open = current.tasks.find(task => task.unresolved?.length);
     assert.equal((await post("/api/drafts/publish", { id: open.id, expectedRevision: open.revision })).status, 409);
     const result = current.tasks.find(task => task.status === "ready");
+    const queued = current.tasks.find(task => task.status === "queued");
+    assert.equal(current.focus, open.id);
+    assert.equal(new Set([open, result, queued].map(task => task.workspace.cwd)).size, 3);
     const artifact = await fetch(`${preview.origin}/api/tasks/${result.id}/artifacts/0`);
     assert.equal(artifact.status, 200);
     assert.match(await artifact.text(), /隔离预览的合成文件/);

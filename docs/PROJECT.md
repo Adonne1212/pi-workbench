@@ -7,7 +7,7 @@
 | 项目名 | Pi 工作台，Git/npm 标识 `pi-workbench` |
 | 权威源码 | [Pi 工作台](https://github.com/Adonne1212/pi-workbench)，发布分支为 `main`，基线与待办见 [当前状态](STATUS.md) |
 | 主要用户与场景 | 个人使用。长期项目开发、从论文思路到代码、文档交付及日常事务共享一个对话入口 |
-| 产品定位 | 讨论 → 简报 → 用户发布 → 执行 → 人工审核。吸收 Personal Agent 和 Super Agent 的思路，按实际使用推进 |
+| 产品定位 | 让一个人从单入口统筹多项目、多任务。案头汇总状态，讨论关注与后台执行分开，任务账本保留跨会话进度。由用户决定优先级、发布和验收。设计借鉴 Personal Agent 和 Super Agent 的思路 |
 | 本机已验证环境 | Windows，Node v25.9.0，Pi 1.5.0。前端无需构建，包没有 npm 运行依赖 |
 | 上游与模型 | 上游是已安装的 [Pi Coding Agent](https://github.com/earendil-works/pi)。复用用户配置的 Pi 模型和 RPC 工具 |
 | 界面 | [Pi 书房 Editorial V2](DESIGN.md) 定义当前 UI 方案与验收标准 |

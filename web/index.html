@@ -43,6 +43,7 @@
           <section id="voice-help" class="voice-help" aria-labelledby="voice-help-title" hidden><div class="voice-help-heading"><h2 id="voice-help-title">语音连接说明</h2><button type="button" id="voice-help-close" class="text-button" aria-label="关闭语音连接说明">关闭</button></div><p id="voice-help-message" role="status" aria-live="polite"></p><div class="voice-help-actions"><button type="button" id="voice-recheck" class="text-button">重新检查连接</button><span>检查不会开始录音，可以继续打字。</span></div></section>
           <form id="composer" class="composer">
             <label class="sr-only" for="prompt">给 Pi 发消息</label>
+            <span id="composer-owner-hint" class="muted small" role="status" hidden></span>
             <textarea id="prompt" rows="2" maxlength="24000" placeholder="给 Pi 发消息…" title="Enter 发送，Shift + Enter 换行" aria-describedby="pane-hint" required></textarea>
             <div class="composer-footer"><div class="composer-tools"><button type="button" id="voice-button" class="voice-button" aria-controls="voice-help" aria-expanded="false">语音输入</button><button type="button" id="voice-cancel" class="text-button" hidden>取消录音</button><button type="button" id="voice-help-toggle" class="text-button" aria-controls="voice-help" aria-expanded="false" hidden>查看原因</button><span id="voice-status" class="voice-status" role="status"></span></div><button class="send" id="send" type="submit" aria-label="发送消息" disabled>↑</button><button class="send stop" id="stop" type="button" aria-label="停止当前回复" hidden>■</button></div>
           </form>

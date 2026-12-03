@@ -137,3 +137,28 @@ test('HTTP review token prevents stale acceptance and makes a retried revision r
     assert.equal((await f.post('/api/tasks/control', { ...revision, value: '改动的内容' })).status, 409);
   } finally { await f.close(); }
 });
+
+test('a web prompt checks the observed focus, pins it for native Pi and replays only matching receipts', async () => {
+  const f = await setup();
+  try {
+    const draft = async title => {
+      const response = await f.post('/api/drafts/create', { ...fields(f.directory), title });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const a = await draft('任务 A'), b = await draft('任务 B');
+    const body = { text: '继续', clientMessageId: 'focus-chat-0001', expectedFocus: a.id };
+    const stale = await f.post('/api/chat', body);
+    assert.equal(stale.status, 409); assert.equal((await stale.json()).code, 'FOCUS_CHANGED');
+    assert.equal((await f.state()).messages.filter(m => m.role === 'user').length, 0);
+    await f.post('/api/tasks/control', { action: 'focus', id: a.id });
+    assert.equal((await f.post('/api/chat', body)).status, 202);
+    await f.post('/api/tasks/control', { action: 'focus', id: b.id });
+    assert.equal(f.store.takePromptFocus('other text'), undefined);
+    assert.equal(f.store.takePromptFocus('继续'), a.id);
+    assert.equal(f.store.takePromptFocus('继续'), undefined);
+    assert.equal((await f.post('/api/chat', body)).status, 202);
+    assert.equal((await f.post('/api/chat', { ...body, expectedFocus: b.id })).status, 409);
+    assert.equal((await f.state()).messages.filter(m => m.role === 'user').length, 1);
+  } finally { await f.close(); }
+});

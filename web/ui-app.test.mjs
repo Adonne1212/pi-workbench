@@ -1268,3 +1268,97 @@ test('both task lists follow dispatch order and find an isolated task by its ori
     assert.equal(f.get('task-list').querySelector('.task-dir').textContent, 'EGERIA');
   }
 });
+
+test('task drafts survive viewing, focus switches, reload and retries with their original submission id', async () => {
+  const f = fixture();
+  const other = { ...f.task, id: 'two', title: '第二个任务' };
+  f.state.tasks.push(other);
+  await f.settle();
+  const prompt = f.get('prompt');
+  prompt.value = '继续'; await prompt.fire('input');
+  await f.get('composer').fire('submit'); // fixture rejects the first delivery
+  const first = f.requests.find(r => r.url === '/api/chat').body;
+  assert.equal(first.expectedFocus, f.task.id);
+  await f.get('task-list').querySelectorAll('.task-row').find(row => row.dataset.taskId === other.id).click();
+  assert.equal(prompt.value, '继续');
+  f.state.focus = other.id; await f.poll();
+  assert.equal(prompt.value, '');
+  prompt.value = '另一份草稿'; await prompt.fire('input');
+  const restored = fixture({ storage: f.storage });
+  await restored.settle();
+  assert.equal(restored.get('prompt').value, '继续');
+  await restored.get('composer').fire('submit');
+  assert.deepEqual(restored.requests.find(r => r.url === '/api/chat').body, first);
+  restored.state.focus = other.id; await restored.poll();
+  assert.equal(restored.get('prompt').value, '另一份草稿');
+});
+
+test('a late chat acknowledgement never clears the newly focused task draft', async () => {
+  const f = fixture(); await f.settle();
+  const prompt = f.get('prompt');
+  f.state.focus = 'two'; await f.poll();
+  prompt.value = 'B 的要求'; await prompt.fire('input');
+  f.state.focus = f.task.id; await f.poll();
+  prompt.value = 'A 的要求'; await prompt.fire('input');
+  f.holdNextChat();
+  const sent = f.get('composer').fire('submit');
+  f.state.focus = 'two'; await f.poll();
+  assert.equal(f.get('send').disabled, true);
+  f.releaseChat(); await sent;
+  assert.equal(prompt.value, 'B 的要求');
+  f.state.focus = f.task.id; await f.poll();
+  assert.equal(prompt.value, '');
+});
+
+test('legacy input adopts the first observed focus and keeps a separate global draft', async () => {
+  const storage = new Map([['pi-workbench:composer:v2', JSON.stringify({ text: '旧版未发的文字' })]]);
+  const f = fixture({ storage }); await f.settle();
+  f.state.focus = null; await f.poll();
+  assert.equal(f.get('prompt').value, '');
+  f.get('prompt').value = '全局'; await f.get('prompt').fire('input');
+  await f.get('composer').fire('submit');
+  assert.equal(f.requests.find(r => r.url === '/api/chat').body.expectedFocus, null);
+  f.state.focus = f.task.id; await f.poll();
+  assert.equal(f.get('prompt').value, '旧版未发的文字');
+});
+
+test('returning from a saved brief restores its existing input without inserting a second draft', async () => {
+  const f = fixture(); await f.settle();
+  f.get('prompt').value = '写到一半'; await f.get('prompt').fire('input');
+  await f.get('task-tab').click();
+  await f.get('detail-body').querySelectorAll('button').find(node => node.textContent === '回到对话讨论').click();
+  assert.equal(f.get('chat-panel').hidden, false);
+  assert.equal(f.get('prompt').value, '写到一半');
+  assert.equal(f.get('restore-draft').hidden, true);
+});
+
+test('transcription arriving after a focus change stays with the recording task', async () => {
+  const f = fixture(); await f.settle();
+  await f.get('voice-button').click(); await f.settle();
+  f.state.voice.state = 'recording'; await f.poll();
+  await f.get('voice-button').click(); await f.settle();
+  f.get('prompt').value = '录音期间的编辑'; await f.get('prompt').fire('input');
+  f.state.focus = 'two'; await f.poll();
+  assert.equal(f.get('composer-owner-hint').hidden, false);
+  f.releaseVoice('这段来自 A'); await f.settle();
+  assert.equal(f.get('prompt').value, '');
+  assert.equal(f.get('transcript-pending').hidden, true);
+  f.state.focus = f.task.id; await f.poll();
+  assert.equal(f.get('prompt').value, '录音期间的编辑');
+  await f.get('insert-transcript').click();
+  assert.equal(f.get('prompt').value, '录音期间的编辑\n这段来自 A');
+});
+
+test('a failed storage write cannot silently move unsaved input to another task', async () => {
+  const storageFailures = new Set();
+  const f = fixture({ storageFailures }); await f.settle();
+  storageFailures.add('pi-workbench:composer:v2');
+  f.get('prompt').value = '只能暂存在输入框的内容'; await f.get('prompt').fire('input');
+  f.state.focus = null; await f.poll();
+  assert.equal(f.get('send').disabled, true);
+  assert.equal(f.get('prompt').value, '只能暂存在输入框的内容');
+  storageFailures.clear(); await f.poll();
+  assert.equal(f.get('prompt').value, '');
+  f.state.focus = f.task.id; await f.poll();
+  assert.equal(f.get('prompt').value, '只能暂存在输入框的内容');
+});

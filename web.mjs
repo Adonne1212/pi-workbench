@@ -43,7 +43,8 @@ export class PiConversation {
   settledCount = 0;
   deliveryUnknown = false;
 
-  constructor(child, model, db) {
+  constructor(child, model, db, store) {
+    this.store = store;
     this.child = child;
     this.model = model;
     this.db = db;
@@ -161,14 +162,18 @@ export class PiConversation {
     }).finally(() => { this.compactRequest = false; });
   }
 
-  async send(text, clientMessageId) {
+  async send(text, clientMessageId, expectedFocus) {
     const previous = clientMessageId && this.submissions.get(clientMessageId);
     if (previous) {
-      if (previous.text !== text) throw new HttpError(409, "同一发送编号不能用于不同内容，请重新发送修改后的消息。");
+      if (previous.text !== text || previous.expectedFocus !== expectedFocus) throw new HttpError(409, "同一发送编号不能用于不同内容或任务，请重新发送修改后的消息。");
       return previous.promise;
     }
     if (this.connection !== "online") throw new HttpError(503, "Pi 尚未连接。");
     if (this.busy) throw new HttpError(409, "Pi 正在处理上一条消息；可以等待或停止当前回复。");
+    if (expectedFocus === undefined) this.store?.clearPromptFocus();
+    else if (!this.store.bindPromptFocus(text, expectedFocus)) {
+      throw new HttpError(409, "当前讨论任务已切换，请确认后再发送。", "FOCUS_CHANGED");
+    }
     if (this.compaction?.phase === "succeeded") this.compaction = null;
     this.busy = true;
     this.activity = "Pi 正在处理";
@@ -187,7 +192,7 @@ export class PiConversation {
       throw error;
     });
     if (clientMessageId) {
-      this.submissions.set(clientMessageId, { text, promise });
+      this.submissions.set(clientMessageId, { text, expectedFocus, promise });
       while (this.submissions.size > 100) this.submissions.delete(this.submissions.keys().next().value);
     }
     return promise;
@@ -281,6 +286,7 @@ async function stopFrontend(child) {
 export async function openWebWorkbench(runtime, port = 4173) {
   const store = new TaskStore(runtime.home);
   try { store.claimFrontend(process.pid, "web"); } catch (error) { store.close(); throw error; }
+  store.clearPromptFocus();
   const voice = new VoiceBridge(runtime);
   const versions = new ChatVersions(store, runtime.home);
   let origin, conversation, child;
@@ -328,7 +334,8 @@ export async function openWebWorkbench(runtime, port = 4173) {
             if (versions.pending) throw new HttpError(409, "对话版本正在切换，请稍候。");
             if (body.clientMessageId && versions.db.prepare("SELECT 1 FROM chat_versions WHERE request_id=?").get(body.clientMessageId))
               throw new HttpError(409, "此发送编号已用于编辑消息。");
-            json(202, await conversation.send(text, body.clientMessageId));
+            if (body.expectedFocus != null && typeof body.expectedFocus !== "string") throw new HttpError(400, "讨论任务编号无效。");
+            json(202, await conversation.send(text, body.clientMessageId, body.expectedFocus));
           }
         } else if (url.pathname === "/api/chat/version") {
           if (typeof body.messageId !== "string" || typeof body.versionId !== "string") throw new HttpError(400, "请选择消息版本。");
@@ -396,7 +403,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
     await new Promise((resolveListen, rejectListen) => { server.once("error", rejectListen); server.listen(port, "127.0.0.1", resolveListen); });
     origin = "http://127.0.0.1:" + server.address().port;
     child = startWorkbench(runtime, { rpc: true, stdio: ["pipe", "pipe", "pipe"] });
-    conversation = new PiConversation(child, runtime.model?.split("/").at(-1) || "Pi", store.db);
+    conversation = new PiConversation(child, runtime.model?.split("/").at(-1) || "Pi", store.db, store);
   } catch (error) {
     voice.close(); server.close(); store.releaseFrontend(process.pid); store.close(); throw error;
   }

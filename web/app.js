@@ -3,7 +3,7 @@ import { compareExecutionOrder, combineTranscript, currentReport, draftPayload, 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
   "connection", "connection-label", "workspace", "show-tasks", "hide-tasks", "sidebar", "task-count", "new-task",
-  "workspace-title", "main-workspace", "task-search", "reading-toggle", "margin-notes", "overview-tab", "overview-panel", "overview-body",
+  "composer-owner-hint", "workspace-title", "main-workspace", "task-search", "reading-toggle", "margin-notes", "overview-tab", "overview-panel", "overview-body",
   "task-list", "filter-all", "filter-attention", "filter-hidden", "attention-count", "project-dir", "chat-tab", "task-tab",
   "chat-panel", "task-panel", "pane-hint", "detail-body", "scrim", "conversation", "timeline", "new-messages",
   "composer", "prompt", "composer-caption", "send", "stop", "notice", "notice-message", "notice-close", "notice-action", "activity", "activity-label",
@@ -78,11 +78,23 @@ function closeVoiceHelp() {
   if (!ui["voice-button"].disabled) ui["voice-button"].focus({ preventScroll: true });
   else ui.prompt.focus({ preventScroll: true });
 }
+let composerOwner, focusLoaded = false, composerDirty = false;
+const slot = owner => owner === null ? "global" : "task:" + owner;
+function hasDraft(draft) {
+  return Boolean(draft?.text || draft?.backup || draft?.correction || draft?.pendingSubmission || draft?.pendingTranscript);
+}
 function saveComposer() {
-  if (!saveLocal(CHAT_KEY, { text: ui.prompt.value, correction, backup: composerBackup, pendingSubmission, pendingTranscript: voice.pendingText })) {
+  composerDirty = true;
+  const previous = stored(CHAT_KEY) || {};
+  const { byFocus = {}, owner, ...formerDraft } = previous;
+  const parked = { ...byFocus };
+  if (owner !== undefined && owner !== composerOwner && hasDraft(formerDraft)) parked[slot(owner)] = formerDraft;
+  delete parked[slot(composerOwner)];
+  if (!saveLocal(CHAT_KEY, { owner: composerOwner, byFocus: parked, text: ui.prompt.value, correction, backup: composerBackup, pendingSubmission, pendingTranscript: voice.pendingText })) {
     showNotice("当前文字仍保留在输入框，浏览器暂时无法保存草稿。", "storage");
     return false;
   }
+  composerDirty = false;
   return true;
 }
 function composerSnapshot() { return { text: ui.prompt.value, correction, pendingSubmission }; }
@@ -93,8 +105,9 @@ function waitForComposerSend() {
   return true;
 }
 function changedComposer() { composerRevision += 1; const saved = saveComposer(); renderComposer(); return saved; }
-const savedComposer = stored(CHAT_KEY);
-if (savedComposer && typeof savedComposer.text === "string") {
+function loadComposer(savedComposer = {}) {
+  correction = null; composerBackup = null; pendingSubmission = null; voice.pendingText = ""; ui.prompt.value = "";
+  if (typeof savedComposer.text !== "string") return;
   ui.prompt.value = savedComposer.text.slice(0, 24000);
   if (savedComposer.correction && typeof savedComposer.correction.text === "string") correction = savedComposer.correction;
   if (savedComposer.backup && typeof savedComposer.backup.text === "string") {
@@ -103,6 +116,25 @@ if (savedComposer && typeof savedComposer.text === "string") {
   }
   if (savedComposer.pendingSubmission && typeof savedComposer.pendingSubmission.id === "string") pendingSubmission = savedComposer.pendingSubmission;
   if (typeof savedComposer.pendingTranscript === "string") voice.pendingText = savedComposer.pendingTranscript;
+}
+const initialComposer = stored(CHAT_KEY) || {};
+composerOwner = initialComposer.owner;
+loadComposer(initialComposer);
+function syncComposerOwner(voiceBusy) {
+  if (!focusLoaded) return false;
+  const target = state.focus ?? null;
+  if (composerOwner === undefined) {
+    composerOwner = target;
+    // A historical draft has no recorded task. Adopt it once, on the first successful state read.
+    if ((ui.prompt.value || composerBackup || pendingSubmission || voice.pendingText) && !correction && !composerBackup?.correction) saveComposer();
+  }
+  if (target === composerOwner) return true;
+  if (sending || voiceBusy || (composerDirty && !saveComposer())) return false;
+  const saved = stored(CHAT_KEY) || {};
+  loadComposer(saved.owner === target ? saved : saved.byFocus?.[slot(target)]);
+  composerOwner = target; composerRevision++;
+  migrateLegacyMessageEdits();
+  return true;
 }
 const savedEdits = stored(EDIT_KEY);
 if (Array.isArray(savedEdits?.drafts)) {
@@ -391,7 +423,7 @@ function renderOverview() {
   if (focused) Array.from(ui["overview-body"].querySelectorAll(".desk-task")).find(n => n.dataset.overviewTask === focused)?.focus({preventScroll:true});
 }
 function canReplaceComposer(nextCorrection = null) {
-  if (waitForComposerSend()) return false;
+  if (waitForComposerSend() || (focusLoaded && composerOwner !== (state.focus ?? null))) return false;
   const hasCurrent = Boolean(ui.prompt.value.trim() || correction);
   // Only successive correction targets belong to the same replacement flow.
   // A retained draft must not displace independently written input after that flow ends.
@@ -918,6 +950,14 @@ function buildDraft(record) {
   draftUI = { record, fields, caption, requirements, publish, save, reload, refreshSkills: skills.render }; refreshDraftReadiness(); return root;
 }
 async function discussDraft(record) {
+  const task = state.tasks.find(item => item.id === record.id);
+  if (task && task.id !== state.focus) {
+    if (waitForComposerSend() || !await control(task, "focus")) return;
+    if (view !== "task" || focusedTask()?.id !== task.id) return;
+  }
+  if (task && !record.dirty && ui.prompt.value.trim()) {
+    setView("chat"); ui.prompt.focus(); return;
+  }
   const payload = draftPayload(record.fields);
   const parts = ["继续讨论任务草稿 " + record.id + "：" + payload.title + "，暂不发布。以下包含本机尚未保存的修改。",
     "目标：\n" + payload.objective, "工作目录：" + payload.directory + "\n权限：" + (payload.mode === "write" ? "可修改文件或运行命令" : "只读")];
@@ -926,11 +966,6 @@ async function discussDraft(record) {
     "先解决未决问题；讨论完成后更新同一份草稿，并说明所需技能及用途。");
   const message = parts.join("\n\n");
   if (message.length > 24000) { showNotice("本次要求超过单条消息长度。请先保存草稿，再在对话中引用任务编号继续讨论。"); return; }
-  const task = state.tasks.find(item => item.id === record.id);
-  if (task && task.id !== state.focus) {
-    if (!canReplaceComposer() || !await control(task, "focus")) return;
-    if (view !== "task" || focusedTask()?.id !== task.id) return;
-  }
   replaceComposer(message);
 }
 function editDraftField(record, key) {
@@ -1458,9 +1493,18 @@ async function cancelVoice() {
 }
 function renderComposer() {
   const voiceBusy = ["starting", "recording", "transcribing", "cancelling"].includes(voice.phase);
+  const ownerReady = syncComposerOwner(voiceBusy);
+  const deferred = focusLoaded && !ownerReady;
+  ui.prompt.readOnly = deferred && (sending || voiceBusy);
+  const ownerHint = ui["composer-owner-hint"];
+  ownerHint.hidden = !deferred;
+  if (deferred) {
+    const name = state.tasks.find(task => task.id === composerOwner)?.title || "全局对话";
+    ownerHint.textContent = "当前输入仍属于「" + name + "」。" + (composerDirty ? "保存成功后再切换草稿。" : "正在等待当前操作结束，随后会切换草稿。");
+  }
   const versionBusy = state.busy || sending || inlineSending || switchingVersion || state.connection !== "online";
   for (const control of ui.timeline.querySelectorAll(".version-step")) control.disabled = versionBusy || control.dataset.versionAvailable !== "true";
-  ui.send.disabled = state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
+  ui.send.disabled = !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
   ui.send.hidden = Boolean(state.busy); ui.stop.hidden = !state.busy;
   ui.activity.hidden = !(state.busy || sending || state.compaction);
   ui["activity-label"].textContent = (state.busy && state.activity) || state.compaction?.message || "正在发送";
@@ -1486,7 +1530,7 @@ async function refresh() {
   try {
     const response = await fetch("/api/state"); if (!response.ok) throw new Error("offline");
     const next = await response.json(); if (sequence !== refreshSequence) return;
-    state = { ...next, tasks: next.tasks || [], messages: next.messages || [] }; syncVoice(next.voice);
+    state = { ...next, tasks: next.tasks || [], messages: next.messages || [] }; focusLoaded = true; syncVoice(next.voice);
     if (connectionLost && noticeKind === "connection") showNotice(); connectionLost = false;
   } catch { if (sequence !== refreshSequence) return; connectionLost = true; state.connection = "offline"; if (ui.notice.hidden || !noticeKind || noticeKind === "connection") showNotice("工作台连接已断开。当前输入已保留，请确认本机服务仍在运行。", "connection", { passive: true }); }
   render(); clearTimeout(pollTimer); pollTimer = setTimeout(refresh, state.busy || ["starting", "recording"].includes(voice.phase) ? 400 : 1100);
@@ -1544,10 +1588,10 @@ ui.composer.addEventListener("submit", async event => {
   if (!pendingSubmission || pendingSubmission.input !== input || pendingSubmission.correctionKey !== correctionKey) pendingSubmission = { id: crypto.randomUUID(), input, correctionKey };
   const request = pendingSubmission; sending = true; saveComposer(); renderComposer();
   try {
-    await post("/api/chat", { text, clientMessageId: request.id });
+    await post("/api/chat", { text, clientMessageId: request.id, expectedFocus: composerOwner });
     if (ui.prompt.value.trim() === input && (correction?.id || "") === correctionKey) { ui.prompt.value = ""; correction = null; composerRevision += 1; }
     pendingSubmission = null; saveComposer(); await refresh();
-  } catch (error) { showNotice(error.message + " 草稿已保留。"); }
+  } catch (error) { showNotice(error.message + " 草稿已保留。"); if (error.code === "FOCUS_CHANGED") await refresh(); }
   finally { sending = false; renderComposer(); }
 });
 ui.stop.onclick = async () => { ui.stop.disabled = true; try { await post("/api/chat/abort", {}); } catch (error) { showNotice(error.message); } finally { ui.stop.disabled = false; } };
@@ -1564,5 +1608,5 @@ ui["voice-button"].onclick = () => { if (voice.phase === "recording" || voice.st
 ui["voice-cancel"].onclick = () => void cancelVoice();
 ui["insert-transcript"].onclick = () => { const combined = combineTranscript(ui.prompt.value, voice.pendingText); if (combined.length > 24000) { showNotice("输入框长度不足，请先整理现有文字再插入转写。"); return; } ui.prompt.value = combined; voice.pendingText = ""; changedComposer(); ui.prompt.focus(); };
 ui["discard-transcript"].onclick = () => { voice.pendingText = ""; saveComposer(); renderComposer(); };
-window.addEventListener("pagehide", () => { saveComposer(); if (voice.recordingId && ["starting", "recording", "transcribing"].includes(voice.phase)) void fetch("/api/voice/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ recordingId: voice.recordingId }), keepalive: true }).catch(() => {}); });
+window.addEventListener("pagehide", () => { if (composerDirty) saveComposer(); if (voice.recordingId && ["starting", "recording", "transcribing"].includes(voice.phase)) void fetch("/api/voice/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ recordingId: voice.recordingId }), keepalive: true }).catch(() => {}); });
 void loadSkills(); void voiceStatus(); void refresh();

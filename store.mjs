@@ -143,6 +143,7 @@ export class TaskStore {
     this.db.exec("CREATE TABLE IF NOT EXISTS paper_excerpts (task TEXT, source TEXT, excerpt TEXT NOT NULL, PRIMARY KEY(task, source))");
     this.db.exec("CREATE TABLE IF NOT EXISTS artifact_versions (task TEXT, run TEXT, position INTEGER, content BLOB NOT NULL, PRIMARY KEY(task, run, position))");
     this.db.exec("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
+    this.db.exec("CREATE TABLE IF NOT EXISTS prompt_focus (id INTEGER PRIMARY KEY CHECK(id=1), prompt TEXT NOT NULL, focus TEXT)");
     this.db.exec("CREATE TABLE IF NOT EXISTS frontend (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL, kind TEXT NOT NULL)");
     this.db.prepare("INSERT OR IGNORE INTO state VALUES (1, ?)").run(JSON.stringify({ version: 1, focus: null, tasks: {} }));
     this.select = this.db.prepare("SELECT body FROM state WHERE id=1");
@@ -150,6 +151,20 @@ export class TaskStore {
   }
 
   close() { this.db.close(); }
+
+  // The web server and the native Pi extension run in separate processes.
+  bindPromptFocus(text, focus) {
+    return this.db.prepare("INSERT OR REPLACE INTO prompt_focus SELECT 1, ?, ? FROM state WHERE id=1 AND json_extract(body,'$.focus') IS ?")
+      .run(text, focus, focus).changes === 1;
+  }
+
+  takePromptFocus(text) {
+    return this.db.prepare("DELETE FROM prompt_focus WHERE id=1 AND prompt=? RETURNING focus").get(text)?.focus;
+  }
+
+  clearPromptFocus() {
+    this.db.exec("DELETE FROM prompt_focus");
+  }
 
   claimFrontend(pid, kind) {
     const updating = () => existsSync(join(this.directory, "updates", "PI-WB-002", "install.lock"));

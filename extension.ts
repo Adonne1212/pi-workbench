@@ -114,9 +114,14 @@ export default function workbench(pi: ExtensionAPI) {
     }
   }
 
+  // Undefined follows the terminal focus. Null explicitly binds a web turn to the global conversation.
+  let turnFocus: string | null | undefined;
+  const focusForTurn = (focus: string | null) => turnFocus === undefined ? focus : turnFocus;
+  pi.on("agent_end", () => { turnFocus = undefined; });
+
   function current(id?: string) {
     const state = store.read();
-    const target = id || state.focus;
+    const target = id || focusForTurn(state.focus);
     if (!target || !Object.hasOwn(state.tasks, target)) throw new Error("Choose a task from /tasks.");
     return state.tasks[target];
   }
@@ -137,7 +142,9 @@ export default function workbench(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     const state = store.read();
     const tasks = Object.values(state.tasks) as any[];
-    const focused = state.focus ? overview(state.tasks[state.focus]) : null;
+    if (turnFocus === undefined) turnFocus = store.takePromptFocus(event.prompt);
+    const target = focusForTurn(state.focus);
+    const focused = target && state.tasks[target] ? overview(state.tasks[target]) : null;
     const active = tasks.filter(task => ["running", "queued"].includes(task.status)).slice(0, 8).map(overview);
     return {
       systemPrompt: event.systemPrompt + "\n\n" + [
@@ -153,16 +160,18 @@ export default function workbench(pi: ExtensionAPI) {
   });
 
   pi.on("input", event => {
+    turnFocus = store.takePromptFocus(event.text);
     if (!/^继续[。！.!]?$/.test(event.text.trim())) return;
-    if (!store.read().focus) return;
+    if (!focusForTurn(store.read().focus)) return;
     if (current().status === "draft") return;
     try {
-      const task = store.control("resume", undefined, undefined);
+      const task = store.control("resume", current().id, undefined);
       uiContext?.ui.notify(clean(task.title) + " · " + labels[task.status] + " · " + clean(task.workspace.cwd), "info");
       tick();
     } catch (error) {
       uiContext?.ui.notify(clean(String(error)), "warning");
     }
+    turnFocus = undefined;
     return { action: "handled" as const };
   });
 
@@ -227,7 +236,7 @@ export default function workbench(pi: ExtensionAPI) {
       const tasks = (Object.values(state.tasks) as any[]).filter(task => !query ||
         task.title.toLowerCase().includes(query) || task.id.startsWith(query))
         .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20).map(overview);
-      return reply({ focus: state.focus, tasks });
+      return reply({ focus: focusForTurn(state.focus), tasks });
     },
   });
 
@@ -252,6 +261,7 @@ export default function workbench(pi: ExtensionAPI) {
         mode: params.access, workspace: inspectWorkspace(params.directory, params.access),
         selectedSkills: await resolveSkills(params.selectedSkillIds ?? []),
       });
+      if (turnFocus !== undefined) turnFocus = task.id;
       tick();
       return reply(detail(store.read().tasks[task.id]));
     },
@@ -319,7 +329,7 @@ export default function workbench(pi: ExtensionAPI) {
     async execute(_call, params) {
       if (params.id && params.directory) throw new Error("请指定任务或项目目录，不要同时指定。");
       const workspace = params.directory ? inspectWorkspace(params.directory, "read")
-        : (params.id || store.read().focus) ? current(params.id).workspace
+        : (params.id || focusForTurn(store.read().focus)) ? current(params.id).workspace
         : inspectWorkspace(uiContext?.cwd ?? process.cwd(), "read");
       const result = await readDiscussionMaterial(workspace, params);
       if (!("paperSource" in result)) return reply(result);
@@ -338,7 +348,8 @@ export default function workbench(pi: ExtensionAPI) {
       priority: Type.Optional(Type.Integer({ minimum: -10, maximum: 10 })),
     }),
     async execute(_call, params) {
-      const task = store.control(params.action, params.id, params.action === "priority" ? params.priority : params.note);
+      const task = store.control(params.action, current(params.id).id, params.action === "priority" ? params.priority : params.note);
+      if (turnFocus !== undefined && ["focus", "resume"].includes(params.action)) turnFocus = task.id;
       tick();
       return reply(detail(store.read().tasks[task.id]));
     },

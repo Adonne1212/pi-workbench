@@ -326,6 +326,17 @@ test("real Pi entry and worker run SampleCode and SamplePaper fixtures through q
       assert.equal(finishedPaper.status, "decision", JSON.stringify(finishedPaper));
       assert.match(finishedPaper.report.summary, /SamplePaper evidence/);
       assert.equal(store.read().focus, queued.id);
+      // Change global focus after the web request has already been accepted.
+      store.control("focus", running.id);
+      assert.equal(store.bindPromptFocus("继续", running.id), true);
+      store.control("focus", queued.id);
+      second.send({ id: "bound-continue", type: "prompt", message: "继续" });
+      const receipt = await waitFor(() => second.messages.find(item => item.id === "bound-continue"),
+        "Pi input handler receipt", second.diagnostics);
+      assert.equal(receipt.data?.disposition, "handled");
+      assert.equal(store.takePromptFocus("继续"), undefined);
+      assert.equal(store.read().tasks[queued.id].status, "decision");
+      assert.equal(store.read().tasks[running.id].status, "done");
       assert.deepEqual(providerErrors, []);
     } finally {
       writeFileSync(release, "");

@@ -44,7 +44,7 @@ function documentInfo(store, task, index) {
     if (!stat.isFile() || stat.size > limit) throw Error("审阅文件不可读或超过 64 MB。");
     bytes = readFileSync(source);
   }
-  const root = realpathSync(task.workspace.isolated ? task.workspace.sourceCwd || task.workspace.root : cwd);
+  const root = realpathSync.native(task.workspace.isolated ? task.workspace.sourceCwd || task.workspace.root : cwd);
   const target = resolve(root,relative(cwd,source));
   pathIn(root,target);
   const extension = extname(source).toLowerCase();

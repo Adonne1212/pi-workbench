@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
@@ -107,7 +107,7 @@ test("review delivers an isolated subdirectory result to the original subdirecto
   writeFileSync(join(cwd, "review.md"), "saved submission");
   store.finish(run.id, run.run.id, { outcome: "ready", summary: "review", artifacts: ["review.md"] });
   const [file] = inspectDelivery(store, run.id);
-  const target = join(realpathSync(subdirectory), "review.md");
+  const target = join(realpathSync.native(subdirectory), "review.md");
   assert.equal(relative(target, file.target), "");
   deliverDocument(store, { id: run.id, index: 0, token: file.token });
   assert.equal(readFileSync(target, "utf8"), "saved submission");
@@ -127,4 +127,15 @@ test("a pre-upgrade queued writer is checked before its first dispatch without m
   assert.equal(next.workspace.isolated,true);
   assert.equal(readFileSync(join(prepareWorkspace(next.workspace),"marker.txt"),"utf8"),"student");
   assert.deepEqual(store.read().tasks[a.id].workspace,a.workspace);
+});
+
+test("a registered path alias retains the same physical Git subdirectory", async t => {
+  const { base, project, subdirectory, store, create } = await fixture(t, "direct create");
+  const alias = join(base, "project-alias");
+  symlinkSync(project, alias, process.platform === "win32" ? "junction" : "dir");
+  await create("first writer", project);
+  const workspace = { ...inspectWorkspace(subdirectory, "write"), cwd: join(alias, "packages", "student") };
+  const writer = store.create({ title:"alias writer", objective:"Check markers", acceptance:["local marker"], mode:"write", workspace });
+  assert.equal(writer.workspace.isolated, true);
+  assert.equal(readFileSync(join(prepareWorkspace(writer.workspace), "marker.txt"), "utf8"), "student");
 });

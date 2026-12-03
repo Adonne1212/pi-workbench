@@ -72,3 +72,9 @@ test('public pending requirement count uses full server notes rather than the ei
     notes: Array.from({ length: 12 }, (_, i) => '要求' + i), report: { notesDelivered: 10, summary: '本轮结果' } };
   const shown = publicTask(task); assert.equal(shown.notes.length, 8); assert.equal(shown.pendingNoteCount, 2);
 });
+
+test("isolated tasks expose the original project name alongside their execution directory", () => {
+  const task = { id: "one", status: "queued", evidence: [], workspace: { root: "/repo/EGERIA", cwd: "/worktrees/internal-id", isolated: true } };
+  assert.equal(publicTask(task).workspace.projectName, "EGERIA");
+  assert.equal(publicTask(task).workspace.cwd, task.workspace.cwd);
+});

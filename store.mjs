@@ -1,3 +1,4 @@
+import { compareExecutionOrder } from "./web/ui-core.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -386,7 +387,7 @@ export class TaskStore {
       const tasks = Object.values(state.tasks);
       if (tasks.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
       const task = tasks.filter(task => task.status === "queued")
-        .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt)[0];
+        .sort(compareExecutionOrder)[0];
       if (!task) return undefined;
       const now = Date.now();
       if (task.report) {

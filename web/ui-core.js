@@ -1,3 +1,10 @@
+// The desk and the scheduler use the same order, including ties within a millisecond.
+export function compareExecutionOrder(a, b) {
+  const running = Number(b.status === "running") - Number(a.status === "running");
+  return running || (b.priority ?? 0) - (a.priority ?? 0)
+    || (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id);
+}
+
 // Shared, dependency-free browser helpers. Rendering always uses DOM text nodes.
 export function splitLines(value) {
   return String(value ?? "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);

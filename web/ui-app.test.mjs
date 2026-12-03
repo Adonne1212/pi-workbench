@@ -104,7 +104,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {} }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -1242,4 +1242,29 @@ test('the composer reserves space below the input only for recoverable drafts', 
   assert.equal(caption.hidden,false); assert.equal(f.get('message-edits-return').hidden,false);
   await f.get('message-edits-return').click(); await inlineAction(f,'取消').click();
   assert.equal(caption.hidden,true);
+});
+
+test('both task lists follow dispatch order and find an isolated task by its original project', async () => {
+  const f = fixture();
+  const queued = (id, priority, createdAt) => ({ ...f.task, id, status: 'queued', priority, createdAt, updatedAt: 100 - createdAt });
+  const isolated = queued('isolated', 4, 10);
+  isolated.workspace = { cwd: '/worktrees/temp-slot', projectName: 'EGERIA' };
+  f.state.tasks = [queued('low', 0, 1), queued('later', 4, 20), isolated, { ...queued('running', -2, 1), status: 'running' }];
+  f.state.focus = null;
+  await f.settle();
+  await f.get('overview-tab').click();
+  const rows = () => f.get('task-list').querySelectorAll('.task-row').map(row => row.dataset.taskId);
+  const desk = () => f.get('overview-body').querySelectorAll('.desk-task').map(row => row.dataset.overviewTask);
+  assert.deepEqual(rows(), ['running', 'isolated', 'later', 'low']);
+  assert.deepEqual(desk(), rows());
+  f.state.tasks[0].priority = 9;
+  await f.poll();
+  assert.deepEqual(desk(), ['running', 'low', 'isolated', 'later']);
+  assert.deepEqual(rows(), desk());
+  for (const term of ['egeria', 'temp-slot']) {
+    f.get('task-search').value = term;
+    await f.get('task-search').fire('input');
+    assert.deepEqual(rows(), ['isolated']);
+    assert.equal(f.get('task-list').querySelector('.task-dir').textContent, 'EGERIA');
+  }
 });

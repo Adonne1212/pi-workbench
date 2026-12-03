@@ -1,4 +1,4 @@
-import { combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -309,9 +309,10 @@ function taskGroup(title, key, hasHold, className) {
   group.addEventListener("toggle",()=>{ if (group.isConnected) saveLocal(storageKey,!group.open); });
   group.append(summary); return group;
 }
+function projectName(task) { return task.workspace?.projectName || folder(task.workspace?.cwd); }
 function renderSidebar() {
   const selectedId = view === "overview" ? null : view === "task" ? viewTaskId || state.focus : state.focus;
-  const key = JSON.stringify([filter, taskSearch, selectedId, newDraft, state.tasks.map(t => [t.id, t.title, t.status, t.stopping, Boolean(t.run?.stopUnconfirmed), t.updatedAt,t.hidden])]);
+  const key = JSON.stringify([filter, taskSearch, selectedId, newDraft, state.tasks.map(t => [t.id, t.title, t.status, t.stopping, Boolean(t.run?.stopUnconfirmed), t.updatedAt,t.hidden,t.priority,t.createdAt,projectName(t)])]);
   if (key === sidebarKey) return; sidebarKey = key;
   const needsAttention = task => attention.has(task.status) || Boolean(task.run?.stopUnconfirmed);
   const visible = state.tasks.filter(t => !t.hidden), hidden = state.tasks.filter(t=>t.hidden);
@@ -321,7 +322,7 @@ function renderSidebar() {
   ui["filter-hidden"].setAttribute("aria-pressed",String(filter==="hidden"));
   ui["filter-all"].setAttribute("aria-pressed", String(filter === "all")); ui["filter-attention"].setAttribute("aria-pressed", String(filter === "attention"));
   const rank = task => task.run?.stopUnconfirmed ? 1 : ["running", "queued"].includes(task.status) ? 0 : needsAttention(task) ? 1 : task.status === "done" ? 2 : 3;
-  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (b.priority || 0) - (a.priority || 0) || b.updatedAt - a.updatedAt);
+  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, projectName(t), folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : (b.priority || 0) - (a.priority || 0) || b.updatedAt - a.updatedAt));
   const rows = []; let previousGroup = -1, section;
   for (const task of tasks) {
     const group = rank(task);
@@ -334,7 +335,7 @@ function renderSidebar() {
     }
     const row = button("task-row", "", () => openTask(task)); row.dataset.taskId = task.id;
     row.setAttribute("aria-current", String(!newDraft && task.id === selectedId)); row.title = task.title;
-    const meta = el("span", "task-row-meta"); meta.append(statusPill(task), el("span", "task-dir", folder(task.workspace?.cwd)));
+    const meta = el("span", "task-row-meta"); meta.append(statusPill(task), el("span", "task-dir", projectName(task)));
     row.append(el("span", "task-row-title", task.title || "未命名草稿"), meta); section.append(withVisibilityControl(task,row,"sidebar"));
   }
   if (!rows.length) rows.push(el("p", "empty-list", taskSearch ? "没有匹配的任务。试试其他关键词。" : filter === "all" ? "可以先聊一个想法，或写一份任务草稿。" : "暂时没有待处理事项。"));
@@ -345,12 +346,12 @@ function renderSidebar() {
 function renderOverview() {
   if (view !== "overview") return;
   const tasks = state.tasks.filter(t => !t.hidden), hold = t => Boolean(t.run?.stopUnconfirmed);
-  const key = JSON.stringify([state.connection, state.focus, tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,hold(t),t.workspace?.cwd])]);
+  const key = JSON.stringify([state.connection, state.focus, tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,hold(t),projectName(t),t.priority,t.createdAt])]);
   if (key === overviewKey) return; overviewKey = key;
   const sorted = [...tasks].sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const needs = sorted.filter(t => hold(t) || ["blocked","interrupted","ready","decision","draft","paused"].includes(t.status))
     .sort((a,b) => (hold(b) ? 1 : 0) - (hold(a) ? 1 : 0) || (["blocked","interrupted","ready","decision","draft","paused"].indexOf(a.status) - ["blocked","interrupted","ready","decision","draft","paused"].indexOf(b.status)));
-  const active = sorted.filter(t => !hold(t) && ["running","queued"].includes(t.status));
+  const active = sorted.filter(t => !hold(t) && ["running","queued"].includes(t.status)).sort(compareExecutionOrder);
   const done = sorted.filter(t => !hold(t) && t.status === "done");
   const root = el("div", "desk-spread");
   const header = el("header", "desk-masthead"), title = el("div", "desk-title"), edition = el("div", "desk-edition");
@@ -367,7 +368,7 @@ function renderOverview() {
     const row = button("desk-task", "", () => openTask(task)); row.dataset.overviewTask = task.id;
     const copy = el("span", "desk-task-copy"), meta = el("span", "desk-task-meta");
     copy.append(el("strong", "", task.title || "未命名草稿"));
-    meta.append(el("span", "", folder(task.workspace?.cwd) || "未指定目录"));
+    meta.append(el("span", "", projectName(task) || "未指定目录"));
     if (date(task.updatedAt)) meta.append(el("span", "", "更新 " + date(task.updatedAt)));
     copy.append(meta); row.append(copy,statusPill(task),el("span","desk-arrow","→"));
     row.setAttribute("aria-label", (task.title || "未命名草稿") + "，" + (hold(task) ? "停止待确认" : task.stopping ? "暂停中" : labels[task.status] || task.status)); return row;

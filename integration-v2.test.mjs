@@ -214,3 +214,33 @@ for (const retry of ["same request", "different text", "different focus"]) {
     } finally { await f.close(); }
   });
 }
+
+test("stop recheck trusts the server boot witness and cannot release a different run", async t => {
+  const { runHostIdentity } = await import("./windows-job.mjs");
+  const host = runHostIdentity();
+  if (!host) return t.skip("system boot identity unavailable");
+  const f = await setup();
+  try {
+    const create = async title => {
+      const draft = await (await f.post("/api/drafts/create", { ...fields(f.directory), title })).json();
+      return (await f.post("/api/drafts/publish", { id: draft.id, expectedRevision: draft.revision })).json();
+    };
+    const a = await create("停止待核对"), b = await create("排在后面");
+    const { run } = f.store.reserve();
+    assert.equal(f.store.finish(a.id, run.id, { outcome: "blocked", stopUnconfirmed: true, summary: "待确认" }), true);
+    const recheck = body => f.post("/api/tasks/recheck-stop", { id:a.id, runId:run.id, ...body });
+    assert.equal((await recheck({ proof:{method:"system-restarted",checkedAt:Date.now()} })).status,409);
+    assert.deepEqual(f.store.read().tasks[a.id].run.holdWitness,host);
+    assert.equal((await recheck({})).status,409);
+    assert.equal(f.store.reserve(),undefined);
+    // The isolated fixture records an earlier boot. Only the OS probe supplies the current identity.
+    f.store.update(state => { state.tasks[a.id].run.holdWitness = { ...host, bootId:"e9185515-51cd-4ef1-94b3-fc46de213638" }; });
+    assert.equal((await recheck({ runId:"another-run" })).status,409);
+    const confirmed = await recheck({});
+    assert.equal(confirmed.status,200);
+    assert.equal((await confirmed.json()).run.stopConfirmation.method,"system-restarted");
+    assert.equal((await recheck({})).status,200);
+    assert.equal(f.store.reserve().id,b.id);
+    assert.equal(f.store.reserve(),undefined);
+  } finally { await f.close(); }
+});

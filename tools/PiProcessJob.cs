@@ -88,12 +88,44 @@ internal static class PiProcessJob
         throw new TimeoutException();
     }
 
+    [DllImport("ntdll.dll")]
+    private static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int returned);
+
+    // SystemBootEnvironmentInformation starts with the boot identifier (GUID).
+    private static string BootId()
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(64);
+        try {
+            int length;
+            if (NtQuerySystemInformation(90, buffer, 64, out length) != 0 || length < 16)
+                throw new InvalidOperationException("Boot identity unavailable");
+            return ((Guid)Marshal.PtrToStructure(buffer, typeof(Guid))).ToString("D");
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private static bool IsEmpty(string name)
+    {
+        using (var job = OpenJobObject(4, false, name)) {
+            if (job.IsInvalid) {
+                if (Marshal.GetLastWin32Error() == 2) return true;
+                Check(false);
+            }
+            var counts = Read(job);
+            return counts.TotalProcesses > 0 && counts.ActiveProcesses == 0;
+        }
+    }
+
     public static int Main(string[] args)
     {
         try {
+            if (args.Length == 1 && args[0] == "identity") {
+                Console.WriteLine(BootId() + " " + Process.GetCurrentProcess().SessionId);
+                return 0;
+            }
             if (args.Length < 2) return 2;
             string name = @"Local\PiWorkbench-" + Guid.ParseExact(args[1], "D").ToString("D");
             if (args[0] == "attach" && args.Length == 3) Attach(name, int.Parse(args[2]));
+            else if (args[0] == "empty" && args.Length == 2) Console.WriteLine(IsEmpty(name) ? "empty" : "active");
             else if (args[0] == "stop" && args.Length == 2) Stop(name);
             else return 2;
             return 0;

@@ -38,8 +38,8 @@ export function createPiProcessController({
     }
   };
   return {
-    spawn(args, { cwd, env = process.env } = {}) {
-      const job = platform === "win32" ? randomUUID() : null;
+    spawn(args, { cwd, env = process.env, jobId } = {}) {
+      const job = platform === "win32" ? jobId || randomUUID() : null;
       const launch = job ? prepareWindows(args, env, job) : { args, env };
       const child = spawnProcess(process.execPath, launch.args, {
         cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,

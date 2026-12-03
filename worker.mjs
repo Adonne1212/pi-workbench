@@ -7,6 +7,7 @@ import { createJsonLineReader } from "./rpc-stream.mjs";
 import { verifySelectedSkills, skillReadEvidence } from "./skills.mjs";
 import { compactionUpdate } from "./compaction.mjs";
 import { promptFor, workerReport } from "./prompt.mjs";
+import { runHostIdentity } from "./windows-job.mjs";
 import { spawnOwnedPi, terminateOwnedPi } from "./worker-process.mjs";
 
 export { promptFor, workerReport } from "./prompt.mjs";
@@ -44,7 +45,9 @@ export async function executePi(store, task, cwd, {
     args.push("--extension", fileURLToPath(new URL("./worker-sources.ts", import.meta.url)));
     Object.assign(env, { PI_WORKBENCH_HOME: store.directory, PI_WORKBENCH_TASK_ID: task.id, PI_WORKBENCH_RUN_ID: runId });
   }
-  const child = spawnOwnedPi(args, { cwd, env });
+  if (!store.processState(task.id, runId, { launching: true, host: runHostIdentity() }))
+    throw new Error("该运行已改变，请重新核对任务状态。");
+  const child = spawnOwnedPi(args, { cwd, env, jobId: runId });
   store.processState(task.id, runId, { piPid: child.pid });
 
   return new Promise((resolveRun, rejectRun) => {
@@ -166,6 +169,7 @@ export async function executePi(store, task, cwd, {
       if (event.type === "response") {
         if (event.id === "prompt") {
           clearTimeout(startupTimer);
+          if (process.platform === "win32") store.processState(task.id, runId, { jobAttached: true });
           if (event.success && event.data?.disposition === "started") {
             submitted = true;
             store.progress(task.id, runId, { activity: "正在按已确认的步骤执行。" });

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,4 +37,23 @@ export function windowsJobLaunch(args, env, job) {
   if (original === undefined) delete childEnv.PI_JOB_NODE_OPTIONS;
   else childEnv.PI_JOB_NODE_OPTIONS = original;
   return { helper, args, env: childEnv };
+}
+
+let hostIdentity;
+export function runHostIdentity() {
+  if (hostIdentity) return hostIdentity;
+  try {
+    const value = process.platform === "win32"
+      ? execFileSync(jobHelper(), ["identity"], { windowsHide: true, timeout: 5000, encoding: "utf8" }).trim()
+      : readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const [bootId, sessionId] = value.split(" ");
+    if (!/^[a-f0-9-]{36}$/i.test(bootId) || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(bootId)) return null;
+    return hostIdentity = { bootId, sessionId: sessionId ?? null };
+  } catch { return null; }
+}
+
+// Query only after attachment, in the same Windows session and boot. Other errors propagate.
+export function windowsJobIsEmpty(id) {
+  const result = execFileSync(jobHelper(), ["empty", id], { windowsHide: true, timeout: 5000, encoding: "utf8" });
+  return result.trim() === "empty";
 }

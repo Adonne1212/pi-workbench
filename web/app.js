@@ -1261,7 +1261,21 @@ function resultView(task) {
   }
   if (task.branchBlocked || (["ready","done"].includes(task.status) && report?.artifacts?.length)) root.append(handoffPanel(task));
   if (actionForm?.taskId === task.id) root.append(actionEditor(task));
-  if (task.run?.stopUnconfirmed) { const hold = section("需要处理", el("p", "", "上次工具进程尚未确认停止。确认进程状态后，再继续执行任务或审核结项。")); hold.classList.add("result-limitations"); root.append(hold); }
+  if (task.run?.stopUnconfirmed) {
+    const hold = section("需要处理", el("p", "", "工具进程尚未确认停止。核实后，队列中的下一项可以开始执行。"));
+    const recheck = button("text-button", "重新核对停止状态", async () => {
+      recheck.disabled = true;
+      try {
+        await post("/api/tasks/recheck-stop", { id: task.id, runId: task.run.id });
+        await refresh();
+        showNotice("已确认本轮停止，执行槽已释放。");
+      } catch (error) { showNotice(error.message); }
+      finally { recheck.disabled = false; }
+    });
+    hold.append(recheck); hold.classList.add("result-limitations"); root.append(hold);
+  } else if (task.run?.stopConfirmation) {
+    root.append(section("停止核对", el("p", "", "已核实本轮工具停止 · " + date(task.run.stopConfirmation.checkedAt))));
+  }
   const executing = ["running", "queued"].includes(task.status);
   if (task.activity && (executing || !report?.summary)) root.append(section("当前进展", markdown(task.activity)));
   else if (task.status === "queued") root.append(section("当前进展", el("p", "", "已进入队列，等待执行器启动。")));

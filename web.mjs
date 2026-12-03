@@ -14,6 +14,7 @@ import { servePaperSource } from "./paper-view.mjs";
 import { serveArtifact } from "./artifacts.mjs";
 import { compactionUpdate } from "./compaction.mjs";
 import { listExistingSkills, verifySelectedSkills } from "./skills.mjs";
+import { recheckStopped } from "./stop-recovery.mjs";
 import { VoiceBridge } from "./voice.mjs";
 import { workerReport } from "./prompt.mjs";
 import { ChatReceipts } from "./chat-receipts.mjs";
@@ -261,7 +262,7 @@ export function publicTask(task) {
     evidence: task.evidence.filter(item => !item.superseded).slice(-12),
     stopping: task.status === "running" && Boolean(task.run?.stopRequested),
     run: task.run ? { id: task.run.id, specRevision: task.run.specRevision, startedAt: task.run.startedAt,
-      endedAt: task.run.endedAt, stopUnconfirmed: Boolean(task.run.stopUnconfirmed), skillsLoaded: task.run.skillsLoaded ?? [] } : null,
+      endedAt: task.run.endedAt, stopUnconfirmed: Boolean(task.run.stopUnconfirmed), stopConfirmation: task.run.stopConfirmation, skillsLoaded: task.run.skillsLoaded ?? [] } : null,
   };
 }
 
@@ -379,6 +380,9 @@ export async function openWebWorkbench(runtime, port = 4173) {
             else result = recoverTask(store,body);
             json(200,result);
           } catch (error) { throw new HttpError(409,error.message); }
+        } else if (url.pathname === "/api/tasks/recheck-stop") {
+          try { json(200, publicTask(recheckStopped(store, body.id, body.runId))); }
+          catch (error) { throw new HttpError(409, error.message); }
         } else if (url.pathname === "/api/tasks/visibility") {
           if (typeof body.id !== "string" || typeof body.hidden !== "boolean" || typeof body.expectedVersion !== "string")
             throw new HttpError(400, "请选择要隐藏或恢复的任务。");

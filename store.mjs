@@ -443,6 +443,8 @@ export class TaskStore {
 
   processState(id, runId, values) {
     return this.withRun(id, runId, task => {
+      if (values.launching) { task.run.launching = true; task.run.host = values.host; }
+      if (values.jobAttached) task.run.jobAttached = true;
       if (Number.isInteger(values.piPid) && values.piPid > 0) task.run.piPid = values.piPid;
       if (Array.isArray(values.skillsLoaded)) task.run.skillsLoaded = values.skillsLoaded.map(({ id, path, hash, name, selectedHash, read, at }) =>
         ({ id, path, name, selectedHash, hash: read?.complete && read.version === "verified" ? hash : null,
@@ -508,6 +510,23 @@ export class TaskStore {
     });
   }
 
+  confirmStopped(id, runId, proof) {
+    return this.update(state => {
+      const task = state.tasks[id], run = task?.run;
+      if (!run || run.id !== runId) throw Error("运行记录已变化，请刷新后重试。");
+      if (run.stopConfirmation) return task;
+      if (task.status !== "blocked" || !run.stopUnconfirmed) throw Error("本轮没有待核对的停止记录。");
+      if (!["system-restarted","windows-job-empty"].includes(proof?.method) || !Number.isFinite(proof.checkedAt)
+          || proof.checkedAt < run.startedAt || proof.checkedAt > Date.now()) throw Error("尚未取得本轮停止证据。");
+      run.stopConfirmation = { method: proof.method, checkedAt: proof.checkedAt };
+      run.stopUnconfirmed = false;
+      if (run.stopRequested) task.status = "paused";
+      task.activity = "已核实本轮进程停止，队列已释放。";
+      task.updatedAt = Date.now();
+      return task;
+    });
+  }
+
   reconcile(alive = processAlive) {
     const task = Object.values(this.read().tasks).find(item => item.status === "running");
     if (!task) return;
@@ -515,7 +534,7 @@ export class TaskStore {
     this.withRun(task.id, task.run.id, current => {
       if (current.run.pid !== task.run.pid) return false;
       current.status = current.run.stopRequested ? "paused" : "interrupted";
-      if (current.run.piPid) {
+      if (current.run.piPid || current.run.launching) {
         current.run.stopUnconfirmed = true;
         current.status = "blocked";
       }

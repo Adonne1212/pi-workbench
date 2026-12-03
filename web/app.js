@@ -6,7 +6,7 @@ const ui = Object.fromEntries([
   "composer-owner-hint", "workspace-title", "main-workspace", "task-search", "reading-toggle", "margin-notes", "overview-tab", "overview-panel", "overview-body",
   "task-list", "filter-all", "filter-attention", "filter-hidden", "attention-count", "project-dir", "chat-tab", "task-tab",
   "chat-panel", "task-panel", "pane-hint", "detail-body", "scrim", "conversation", "timeline", "new-messages",
-  "composer", "prompt", "composer-caption", "send", "stop", "notice", "notice-message", "notice-close", "notice-action", "activity", "activity-label",
+  "composer", "prompt", "composer-caption", "new-submission", "send", "stop", "notice", "notice-message", "notice-close", "notice-action", "activity", "activity-label",
   "correction-banner", "correction-label", "cancel-correction", "restore-draft", "message-edits-return", "voice-button", "voice-cancel",
   "voice-status", "voice-help", "voice-help-message", "voice-help-toggle", "voice-help-close", "voice-recheck", "transcript-pending", "insert-transcript", "discard-transcript",
 ].map(id => [id, byId(id)]));
@@ -531,7 +531,7 @@ function messageEditor(message, node, content, top) {
   actions.append(stash, cancel, submit);
   form.append(field.wrapper, status, actions);
   form.addEventListener("submit", event => { event.preventDefault(); return sendMessageEdit(record); });
-  top.append(el("span", "message-edit-label", "编辑消息")); content.append(top, form); node.append(content); node.classList.add("is-editing");
+  top.append(el("span", "message-edit-label", "编辑消息 · 沿用原任务，缺少归属记录时按全局对话重发")); content.append(top, form); node.append(content); node.classList.add("is-editing");
   inlineEditor = { id: message.id, record, node, input: field.input, status, submit, cancel, stash };
   refreshInlineEditor(); return node;
 }
@@ -1515,7 +1515,9 @@ function renderComposer() {
   ui["restore-draft"].disabled = sending; ui["cancel-correction"].disabled = sending;
   ui["message-edits-return"].hidden = !messageEdits.size || (Boolean(editingMessageId) && messageEdits.size === 1);
   ui["message-edits-return"].textContent = "返回未发送的修改" + (messageEdits.size > 1 ? "（" + messageEdits.size + "）" : "");
-  ui["composer-caption"].hidden = ui["message-edits-return"].hidden && ui["restore-draft"].hidden;
+  ui["new-submission"].hidden = !pendingSubmission?.uncertain || pendingSubmission.input !== ui.prompt.value.trim();
+  ui["new-submission"].disabled = sending || !ownerReady;
+  ui["composer-caption"].hidden = ui["message-edits-return"].hidden && ui["restore-draft"].hidden && ui["new-submission"].hidden;
   renderVoice();
   refreshInlineEditor();
 }
@@ -1591,12 +1593,21 @@ ui.composer.addEventListener("submit", async event => {
     await post("/api/chat", { text, clientMessageId: request.id, expectedFocus: composerOwner });
     if (ui.prompt.value.trim() === input && (correction?.id || "") === correctionKey) { ui.prompt.value = ""; correction = null; composerRevision += 1; }
     pendingSubmission = null; saveComposer(); await refresh();
-  } catch (error) { showNotice(error.message + " 草稿已保留。"); if (error.code === "FOCUS_CHANGED") await refresh(); }
+  } catch (error) {
+    if (error.code === "CHAT_DELIVERY_UNKNOWN") { request.uncertain = true; saveComposer(); }
+    showNotice(error.message + " 草稿已保留。");
+    if (error.code === "FOCUS_CHANGED") await refresh();
+  }
   finally { sending = false; renderComposer(); }
 });
 ui.stop.onclick = async () => { ui.stop.disabled = true; try { await post("/api/chat/abort", {}); } catch (error) { showNotice(error.message); } finally { ui.stop.disabled = false; } };
 ui["cancel-correction"].onclick = () => { if (waitForComposerSend()) return; correction = null; pendingSubmission = null; saveComposer(); renderComposer(); };
 ui["restore-draft"].onclick = restoreComposerDraft;
+ui["new-submission"].onclick = () => {
+  if (!pendingSubmission?.uncertain || sending || composerOwner !== (state.focus ?? null)) return;
+  pendingSubmission = null; changedComposer(); ui.prompt.focus();
+  showNotice("已保留文字，点击发送将开始一次新的请求。");
+};
 ui["message-edits-return"].onclick = () => { const record = messageEdits.get(editingMessageId) || messageEdits.values().next().value; if (record) correctMessage({ id: record.id, text: record.original, at: record.at }); };
 ui["notice-close"].onclick = dismissNotice;
 ui["notice-action"].onclick = openVoiceHelp;

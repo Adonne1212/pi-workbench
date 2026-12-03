@@ -16,6 +16,7 @@ import { compactionUpdate } from "./compaction.mjs";
 import { listExistingSkills, verifySelectedSkills } from "./skills.mjs";
 import { VoiceBridge } from "./voice.mjs";
 import { workerReport } from "./prompt.mjs";
+import { ChatReceipts } from "./chat-receipts.mjs";
 import { ChatVersions } from "./chat-versions.mjs";
 
 const assets = new Map([
@@ -45,6 +46,7 @@ export class PiConversation {
 
   constructor(child, model, db, store) {
     this.store = store;
+    this.receipts = db && new ChatReceipts(db);
     this.child = child;
     this.model = model;
     this.db = db;
@@ -58,9 +60,11 @@ export class PiConversation {
     child.on("error", () => this.disconnect());
     child.on("close", () => this.disconnect());
     const initialSettled = this.settledCount;
-    Promise.all([this.request("get_state"), this.request("get_messages")]).then(([state, transcript]) => {
+    Promise.all([this.request("get_state"), this.request("get_messages")]).then(async ([state, transcript]) => {
       if (this.connection === "offline") return;
       for (const message of transcript.messages ?? []) this.accumulator.record(message, false, true);
+      await this.receipts?.recover(state.sessionFile);
+      if (this.connection === "offline") return;
       const pendingFeedback = this.compaction;
       this.selectSession(state.sessionFile);
       if (pendingFeedback) this.setCompaction(pendingFeedback);
@@ -130,12 +134,17 @@ export class PiConversation {
       }
     } else if (["message_start", "message_update", "message_end"].includes(event.type)) {
       this.accumulator.handle(event);
+      if (this.activeRequest && event.message?.role === "user") {
+        const message = this.messages.get("user:" + event.message.timestamp);
+        if (message) this.receipts?.recordMessage(this.activeRequest, message);
+      }
     } else if (event.type === "agent_start") {
       this.turnActive = true;
       this.busy = true;
       this.activity = "Pi 正在处理";
     } else if (event.type === "agent_settled") {
       this.turnActive = false;
+      this.activeRequest = null;
       this.settledCount++;
       this.busy = false;
       this.deliveryUnknown = false;
@@ -162,27 +171,37 @@ export class PiConversation {
     }).finally(() => { this.compactRequest = false; });
   }
 
-  async send(text, clientMessageId, expectedFocus) {
+  async send(text, clientMessageId, expectedFocus, { historical = false } = {}) {
     const previous = clientMessageId && this.submissions.get(clientMessageId);
     if (previous) {
       if (previous.text !== text || previous.expectedFocus !== expectedFocus) throw new HttpError(409, "同一发送编号不能用于不同内容或任务，请重新发送修改后的消息。");
       return previous.promise;
     }
+    const receipt = clientMessageId && this.receipts?.get(clientMessageId);
+    if (receipt) return this.receipts.replay(receipt, text, expectedFocus);
     if (this.connection !== "online") throw new HttpError(503, "Pi 尚未连接。");
     if (this.busy) throw new HttpError(409, "Pi 正在处理上一条消息；可以等待或停止当前回复。");
-    if (expectedFocus === undefined) this.store?.clearPromptFocus();
+    const focus = expectedFocus === undefined ? this.store?.read().focus ?? null : expectedFocus;
+    if (historical) this.store.pinPromptFocus(text, focus);
+    else if (expectedFocus === undefined) this.store?.pinPromptFocus(text, focus);
     else if (!this.store.bindPromptFocus(text, expectedFocus)) {
       throw new HttpError(409, "当前讨论任务已切换，请确认后再发送。", "FOCUS_CHANGED");
     }
+    const requestId = clientMessageId || randomUUID();
+    this.receipts?.begin(requestId, text, expectedFocus, focus, this.sessionFile);
+    this.activeRequest = requestId;
     if (this.compaction?.phase === "succeeded") this.compaction = null;
     this.busy = true;
     this.activity = "Pi 正在处理";
     const generation = this.settledCount;
     const promise = this.request("prompt", { message: text }).then(result => {
-      if (result.disposition === "handled") { this.busy = false; this.activity = ""; }
+      this.receipts?.acknowledge(requestId, result.disposition === "handled");
+      if (result.disposition === "handled") { this.activeRequest = null; this.busy = false; this.activity = ""; }
       return { ok: true, clientMessageId: clientMessageId ?? null, ...(result.disposition === "handled" && { handled: true }) };
     }).catch(error => {
       if (error.code === "RPC_REJECTED") {
+        this.receipts?.rejected(requestId);
+        this.activeRequest = null;
         this.busy = false; this.activity = "";
         if (clientMessageId) this.submissions.delete(clientMessageId);
       } else if (generation === this.settledCount && this.connection !== "offline") {
@@ -190,6 +209,8 @@ export class PiConversation {
         this.activity = "消息是否接收尚未确认，等待 Pi 状态或停止当前回复。";
       }
       throw error;
+    }).finally(() => {
+      if (this.receipts && clientMessageId) this.submissions.delete(clientMessageId);
     });
     if (clientMessageId) {
       this.submissions.set(clientMessageId, { text, expectedFocus, promise });

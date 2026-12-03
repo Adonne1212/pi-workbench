@@ -13,13 +13,22 @@ async function setup() {
   const home = join(base, "workbench"), agentDir = join(base, "agent"), directory = join(base, "project");
   mkdirSync(directory, { recursive: true }); mkdirSync(agentDir);
   const store = new TaskStore(home);
-  const app = await openWebWorkbench({ home, agentDir, model: "fixture/model", cli: fileURLToPath(new URL("./test/fixture-rpc-v2.mjs", import.meta.url)) }, 0);
+  const runtime = { home, agentDir, model: "fixture/model", cli: fileURLToPath(new URL("./test/fixture-rpc-v2.mjs", import.meta.url)) };
+  let app = await openWebWorkbench(runtime, 0);
   const state = () => fetch(app.origin + "/api/state").then(r => r.json());
   const post = (path, body, origin = app.origin) => fetch(app.origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const deadline = Date.now() + 5000;
-  while ((await state()).connection !== "online" && Date.now() < deadline) await delay(20);
-  assert.equal((await state()).connection, "online");
-  return { base, home, agentDir, directory, store, app, state, post,
+  async function online() {
+    const deadline = Date.now() + 5000;
+    while ((await state()).connection !== "online" && Date.now() < deadline) await delay(20);
+    assert.equal((await state()).connection, "online");
+  }
+  await online();
+  return { base, home, agentDir, directory, store, get app() { return app; }, state, post,
+    restart: async () => {
+      assert.equal((await app.close()).frontendStopped, true);
+      app = await openWebWorkbench(runtime, 0);
+      await online();
+    },
     close: async () => { await app.close(); store.close(); rmSync(base, { recursive: true, force: true }); } };
 }
 
@@ -162,3 +171,46 @@ test('a web prompt checks the observed focus, pins it for native Pi and replays 
     assert.equal((await f.state()).messages.filter(m => m.role === 'user').length, 1);
   } finally { await f.close(); }
 });
+
+for (const retry of ["same request", "different text", "different focus"]) {
+  test("ordinary chat ID survives web service restart: " + retry, async () => {
+    const f = await setup();
+    try {
+      const task = async title => {
+        const response = await f.post("/api/drafts/create", { ...fields(f.directory), title });
+        assert.equal(response.status, 200);
+        return (await response.json()).id;
+      };
+      const b = await task("任务 B"), a = await task("任务 A");
+      const original = { text: "读回原来的讨论", expectedFocus: a, clientMessageId: "ordinary-restart-001" };
+      const response = await f.post("/api/chat", original);
+      assert.equal(response.status, 202);
+      const receipt = await response.json();
+      async function settledMessages() {
+        const deadline = Date.now() + 5000;
+        let state = await f.state();
+        while (state.busy && Date.now() < deadline) {
+          await delay(20);
+          state = await f.state();
+        }
+        assert.equal(state.busy, false);
+        return state.messages;
+      }
+      const messages = await settledMessages();
+      assert.deepEqual(messages.map(m => m.role), ["user", "assistant"]);
+      await f.restart();
+      assert.deepEqual(await settledMessages(), messages);
+
+      const body = { ...original };
+      if (retry === "different text") body.text = "覆盖同一个编号";
+      if (retry === "different focus") {
+        assert.equal((await f.post("/api/tasks/control", { action: "focus", id: b })).status, 200);
+        body.expectedFocus = b;
+      }
+      const replay = await f.post("/api/chat", body);
+      assert.equal(replay.status, retry === "same request" ? 202 : 409);
+      if (retry === "same request") assert.deepEqual(await replay.json(), receipt);
+      assert.deepEqual(await settledMessages(), messages, "A repeated ID must keep the original Pi turn as the only turn");
+    } finally { await f.close(); }
+  });
+}

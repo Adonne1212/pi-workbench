@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { ChatReceipts } from "./chat-receipts.mjs";
+
+function fixture(t) {
+  const directory = mkdtempSync(join(tmpdir(), "pi-receipt-crash-"));
+  const database = join(directory, "tasks.sqlite");
+  const session = join(directory, "session.jsonl");
+  writeFileSync(session, JSON.stringify({ type: "session", version: 3, id: "fixture" }) + "\n");
+  let db = new DatabaseSync(database);
+  t.after(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  let parentId = null;
+  return {
+    session,
+    receipts: new ChatReceipts(db),
+    restart() {
+      db.close();
+      db = new DatabaseSync(database);
+      return new ChatReceipts(db);
+    },
+    appendUser(timestamp, text) {
+      const entry = { type: "message", id: "entry-" + timestamp, parentId,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } };
+      appendFileSync(session, JSON.stringify(entry) + "\n");
+      parentId = entry.id;
+      return { id: "user:" + timestamp, text };
+    },
+  };
+}
+
+test("restart recovers a Pi user entry recorded before the web receipt was saved", async t => {
+  const f = fixture(t);
+  const text = "请核对之前的要求";
+  f.appendUser(100, text);
+  f.receipts.begin("crashed-request", text, "A", "A", f.session);
+  const message = f.appendUser(101, text);
+  const reopened = f.restart();
+  await reopened.recover(f.session);
+  assert.deepEqual(reopened.replay(reopened.get("crashed-request"), text, "A"), { ok: true, clientMessageId: "crashed-request" });
+  assert.equal(reopened.focusOf(message, f.session), "A");
+  assert.equal(reopened.focusOf({ id: "user:100", text }, f.session), null);
+});
+
+test("an unknown request cannot claim a later same-text user entry after another restart", async t => {
+  const f = fixture(t);
+  const text = "原样重说一次";
+  f.receipts.begin("unknown-request", text, "A", "A", f.session);
+  const reopened = f.restart();
+  await reopened.recover(f.session);
+  assert.throws(() => reopened.replay(reopened.get("unknown-request"), text, "A"), { status: 409 });
+
+  reopened.begin("new-request", text, "B", "B", f.session);
+  const message = f.appendUser(102, text);
+  const next = f.restart();
+  await next.recover(f.session);
+  assert.throws(() => next.replay(next.get("unknown-request"), text, "A"), { status: 409 });
+  assert.deepEqual(next.replay(next.get("new-request"), text, "B"), { ok: true, clientMessageId: "new-request" });
+  assert.equal(next.focusOf(message, f.session), "B");
+});

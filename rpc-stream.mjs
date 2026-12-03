@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
 // Pi's wire protocol is LF-delimited JSON. U+2028/U+2029 are ordinary string data.
@@ -102,4 +103,20 @@ export class MessageAccumulator {
       if (event.message?.role === "assistant") this.partial = null;
     }
   }
+}
+
+export async function firstUserAfter(file, start, limit) {
+  if (limit != null && limit <= start) return null;
+  const stream = createReadStream(file, limit == null ? { start } : { start, end: limit - 1 });
+  for await (const line of lfLines(stream)) {
+    if (!line.trim()) continue;
+    const entry = JSON.parse(line);
+    if (entry.type === "message" && entry.message?.role === "user") return entry.message;
+  }
+  return null;
+}
+
+export function userText(message) {
+  return typeof message.content === "string" ? message.content :
+    (message.content ?? []).filter(block => block.type === "text").map(block => block.text).join("\n");
 }

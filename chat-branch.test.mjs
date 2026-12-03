@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { TaskStore } from "./store.mjs";
 import { workbenchRuntime } from "./runtime.mjs";
 import { openWebWorkbench } from "./web.mjs";
 
@@ -17,10 +18,12 @@ function plainText(message) {
 // deterministic provider keeps this reproducible and independent of model access.
 async function captureProvider() {
   const transcripts = [];
+  const systemPrompts = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     const payload = JSON.parse(body);
+    systemPrompts.push(payload.messages.filter(m => ["system", "developer"].includes(m.role)).map(plainText).join("\n"));
     transcripts.push(payload.messages.filter(message => ["user", "assistant"].includes(message.role))
       .map(message => [message.role, plainText(message)]));
     const event = (delta, finish_reason) => JSON.stringify({
@@ -33,7 +36,7 @@ async function captureProvider() {
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   return {
-    transcripts, baseUrl: "http://127.0.0.1:" + server.address().port + "/v1",
+    transcripts, systemPrompts, baseUrl: "http://127.0.0.1:" + server.address().port + "/v1",
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
   };
 }
@@ -56,7 +59,7 @@ function post(app, path, body) {
   });
 }
 
-test("an edit forks the real Pi context before the selected turn and persists the replacement across restart", { timeout: 90_000 }, async () => {
+async function withRealPi(run) {
   const installed = workbenchRuntime();
   const directory = await mkdtemp(join(tmpdir(), "pi-workbench-edit-"));
   const agentDir = join(directory, "agent");
@@ -75,8 +78,26 @@ test("an edit forks the real Pi context before the selected turn and persists th
     } } }));
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.env.NO_PROXY = "127.0.0.1";
-    app = await openWebWorkbench(runtime, 0);
-    await waitForState(app, state => state.connection === "online", "Pi starting");
+    const open = async (home = runtime.home) => {
+      app = await openWebWorkbench({ ...runtime, home }, 0);
+      await waitForState(app, state => state.connection === "online", "Pi starting");
+      return app;
+    };
+    await run({ directory, provider, runtime, open });
+  } finally {
+    if (app) await app.close();
+    if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    if (previousNoProxy === undefined) delete process.env.NO_PROXY;
+    else process.env.NO_PROXY = previousNoProxy;
+    await provider.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test("an edit forks the real Pi context before the selected turn and persists the replacement across restart", { timeout: 90_000 }, async () => {
+  await withRealPi(async ({ directory, provider, runtime, open }) => {
+    let app = await open();
     const publicTurns = state => state.messages.map(message => [message.role, message.text]);
     const settled = n => waitForState(app, state => !state.busy && state.messages.at(-1)?.text === "回执 " + n, "Waiting for turn " + n);
     const repeated = "同一句原话";
@@ -103,7 +124,7 @@ test("an edit forks the real Pi context before the selected turn and persists th
     assert.equal(provider.transcripts.length, 4);
     assert.deepEqual(state.tasks, []);
     assert.equal((await app.close()).frontendStopped, true);
-    app = await openWebWorkbench(runtime, 0);
+    app = await open();
     state = await waitForState(app, state => state.connection === "online", "Pi reopening the edited branch");
     assert.deepEqual(publicTurns(state), newTurns);
     const replacement = state.messages.find(message => message.text === edited);
@@ -149,7 +170,7 @@ test("an edit forks the real Pi context before the selected turn and persists th
     assert.deepEqual(provider.transcripts[5], [...oldTurns.slice(0, 2), ["user", third]]);
     const thirdTurns = publicTurns(state);
     assert.equal((await app.close()).frontendStopped, true);
-    app = await openWebWorkbench(runtime, 0);
+    app = await open();
     state = await waitForState(app, s => s.connection === "online", "Reopen third version");
     assert.deepEqual(publicTurns(state), thirdTurns);
     const onThird = "继续用第三版";
@@ -192,13 +213,80 @@ test("an edit forks the real Pi context before the selected turn and persists th
     assert.equal(after.focus, beforeFocus, "Reject commands before the workbench extension can act on tasks");
     assert.deepEqual(publicTurns(after), publicTurns(state));
     assert.equal(provider.transcripts.length, 8);
-  } finally {
-    if (app) await app.close();
-    if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-    if (previousNoProxy === undefined) delete process.env.NO_PROXY;
-    else process.env.NO_PROXY = previousNoProxy;
-    await provider.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+  });
 });
+
+// Keep the execution slot occupied so a wrongly resumed fixture task is observable
+// as queued without starting a detached worker during the failing test.
+function focusTasks(home, directory) {
+  const store = new TaskStore(home);
+  try {
+    const fields = { objective: "核对聊天归属", acceptance: ["看到正确任务"], mode: "read",
+      workspace: { cwd: directory, root: directory, project: directory, branch: null, commit: null } };
+    store.create({ ...fields, title: "占用测试执行槽" });
+    const running = store.reserve();
+    assert.ok(store.claim(running.id, running.run.id, process.pid));
+    const a = store.createDraft({ ...fields, title: "历史任务 A" });
+    const b = store.create({ ...fields, title: "暂停任务 B" });
+    store.control("pause", b.id);
+    store.control("focus", a.id);
+    return { a, b };
+  } finally { store.close(); }
+}
+
+async function checkedPost(app, path, body, status) {
+  const response = await post(app, path, body);
+  const data = await response.json();
+  assert.equal(response.status, status, JSON.stringify(data));
+  return data;
+}
+
+function providerFocus(systemPrompt) {
+  const status = systemPrompt.match(/当前状态：([^\n]+)/u);
+  assert.ok(status, "The provider must receive Pi's current task context");
+  return JSON.parse(status[1]).focused?.id ?? null;
+}
+
+for (const scenario of ["普通更正", "继续", "旧会话"]) {
+  test("real Pi historical edit with a different focused task: " + scenario, { timeout: 90_000 }, async () => {
+    await withRealPi(async ({ runtime, directory, open, provider }) => {
+      let { a, b } = focusTasks(runtime.home, directory);
+      let app = await open();
+      const original = "先讨论任务的历史要求";
+      await checkedPost(app, "/api/chat", { text: original, expectedFocus: a.id, clientMessageId: "original-focus-A" }, 202);
+      const first = await waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 1", "First turn");
+      assert.equal(providerFocus(provider.systemPrompts[0]), a.id);
+      const messageId = first.messages.find(m => m.role === "user").id;
+      await checkedPost(app, "/api/tasks/control", { action: "focus", id: b.id }, 200);
+      assert.equal((await app.close()).frontendStopped, true);
+
+      let home = runtime.home;
+      if (scenario === "旧会话") {
+        // Import Pi's real transcript alone, as on an installation predating web receipts.
+        home = join(directory, "legacy");
+        await mkdir(home);
+        await cp(join(runtime.home, "main-session"), join(home, "main-session"), { recursive: true });
+        ({ a, b } = focusTasks(home, directory));
+      }
+      app = await open(home);
+      if (scenario === "旧会话") await checkedPost(app, "/api/tasks/control", { action: "focus", id: b.id }, 200);
+      const before = await waitForState(app, s => s.focus === b.id && s.messages.some(m => m.id === messageId), "Focused on B");
+      const paused = before.tasks.find(t => t.id === b.id);
+      assert.equal(paused.status, "paused");
+
+      const text = scenario === "继续" ? scenario : "重新核对这段原要求";
+      const response = await post(app, "/api/chat/edit", { messageId, text, clientMessageId: "historical-edit-A" });
+      const after = await waitForState(app, s => !s.busy, "Edit settled");
+      assert.deepEqual(after.tasks.find(t => t.id === b.id), paused, "Editing the old turn must preserve B's paused record");
+      assert.equal(after.focus, b.id);
+      if (scenario === "继续" && [400, 409].includes(response.status)) {
+        assert.deepEqual(after.messages, before.messages, "Reject the command before changing the conversation");
+        assert.equal(provider.transcripts.length, 1);
+        return;
+      }
+      assert.equal(response.status, 202, await response.text());
+      assert.deepEqual(provider.transcripts[1], [["user", text]]);
+      assert.equal(providerFocus(provider.systemPrompts[1]), scenario === "旧会话" ? null : a.id);
+    });
+  });
+}

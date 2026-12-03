@@ -158,6 +158,10 @@ export class TaskStore {
       .run(text, focus, focus).changes === 1;
   }
 
+  pinPromptFocus(text, focus) {
+    this.db.prepare("INSERT OR REPLACE INTO prompt_focus VALUES(1,?,?)").run(text, focus);
+  }
+
   takePromptFocus(text) {
     return this.db.prepare("DELETE FROM prompt_focus WHERE id=1 AND prompt=? RETURNING focus").get(text)?.focus;
   }

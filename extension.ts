@@ -1,3 +1,4 @@
+import { isResumeShortcut } from "./prompt.mjs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -161,7 +162,7 @@ export default function workbench(pi: ExtensionAPI) {
 
   pi.on("input", event => {
     turnFocus = store.takePromptFocus(event.text);
-    if (!/^继续[。！.!]?$/.test(event.text.trim())) return;
+    if (!isResumeShortcut(event.text)) return;
     if (!focusForTurn(store.read().focus)) return;
     if (current().status === "draft") return;
     try {

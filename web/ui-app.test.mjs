@@ -1362,3 +1362,15 @@ test('a failed storage write cannot silently move unsaved input to another task'
   f.state.focus = f.task.id; await f.poll();
   assert.equal(f.get('prompt').value, '只能暂存在输入框的内容');
 });
+
+test("an unresolved delivery requires an explicit decision before starting a fresh request", async () => {
+  const storage = new Map([["pi-workbench:composer:v2", JSON.stringify({ owner:"draft-one", text:"核对记录",
+    pendingSubmission:{ id:"lost-response", input:"核对记录", correctionKey:"", uncertain:true } })]]);
+  const f = fixture({storage}); await f.settle();
+  assert.equal(f.get("new-submission").hidden,false);
+  await f.get("new-submission").click();
+  assert.equal(f.get("prompt").value,"核对记录");
+  assert.equal(f.requests.some(r=>r.url==="/api/chat"),false);
+  await f.get("composer").fire("submit");
+  assert.notEqual(f.requests.find(r=>r.url==="/api/chat").body.clientMessageId,"lost-response");
+});

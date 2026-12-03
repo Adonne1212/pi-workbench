@@ -1,9 +1,10 @@
+import { isResumeShortcut } from "./prompt.mjs";
 import { randomUUID } from "node:crypto";
 import { existsSync, createReadStream, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { lfLines, MessageAccumulator } from "./rpc-stream.mjs";
+import { firstUserAfter, userText, lfLines, MessageAccumulator } from "./rpc-stream.mjs";
 
 function conflict(message) { return Object.assign(new Error(message), { status: 409 }); }
 
@@ -25,11 +26,6 @@ export function selectedSession(home) {
     if (!existsSync(selected)) throw new Error("上次选择的对话版本文件缺失，请先恢复该文件：" + selected);
     return selected;
   } finally { db.close(); }
-}
-
-function userText(message) {
-  return typeof message.content === "string" ? message.content :
-    (message.content ?? []).filter(block => block.type === "text").map(block => block.text).join("\n");
 }
 
 // Scan locally so a long transcript or a tool result never has to fit in one RPC frame.
@@ -99,6 +95,7 @@ export class ChatVersions {
   }
 
   async reloadTranscript(chat, file) {
+    await chat.receipts?.recover(file);
     const { messages } = await chat.request("get_messages");
     const next = new MessageAccumulator();
     for (const message of messages) next.record(message, true);
@@ -124,7 +121,7 @@ export class ChatVersions {
       if (saved.message_id) return this.receipt(saved);
       return this.recoverReceipt(saved);
     }
-    if (chat.submissions.has(requestId)) throw conflict("该编号已用于发送普通消息。");
+    if (chat.submissions.has(requestId) || chat.receipts?.get(requestId)) throw conflict("该编号已用于发送普通消息。");
     return this.run(chat, key, () => this.fork(chat, target, text, requestId));
   }
 
@@ -137,12 +134,9 @@ export class ChatVersions {
     // may come from another tab or after restart; it must never move that tab or send again.
     const path = sessionPath(this.home, row.file);
     if (existsSync(path)) {
-      for await (const line of lfLines(createReadStream(path, { start: row.prefix_end }))) {
-        if (!line.trim()) continue;
-        const entry = JSON.parse(line);
-        if (entry.type !== "message" || entry.message?.role !== "user") continue;
-        if (userText(entry.message) !== row.body) break;
-        row.message_id = "user:" + entry.message.timestamp;
+      const message = await firstUserAfter(path, row.prefix_end);
+      if (message && userText(message) === row.body) {
+        row.message_id = "user:" + message.timestamp;
         this.db.prepare("UPDATE chat_versions SET message_id=? WHERE id=?").run(row.message_id, row.id);
         return this.receipt(row);
       }
@@ -153,6 +147,7 @@ export class ChatVersions {
   async fork(chat, target, text, requestId) {
     const message = chat.messages.get(target);
     if (message?.role !== "user") throw conflict("这条消息不在当前对话中，请刷新后重试。");
+    if (isResumeShortcut(text)) throw conflict("“继续”会操作任务，请从主输入框发送。");
     if (text.startsWith("/")) {
       const { commands } = await chat.request("get_commands");
       const name = text.slice(1).split(/\s/, 1)[0];
@@ -160,6 +155,7 @@ export class ChatVersions {
         throw conflict("编辑只能重发对话文字。要运行 Pi 命令，请在主输入框单独发送。");
     }
     const source = await this.currentFile(chat);
+    const owner = chat.receipts?.focusOf(message, sessionPath(this.home,source)) ?? null;
     const entryId = await originalEntry(sessionPath(this.home, source), message);
     let original = this.db.prepare("SELECT * FROM chat_versions WHERE message_id=?").get(target);
     if (!original) {
@@ -181,7 +177,7 @@ export class ChatVersions {
       const prefixEnd = existsSync(path) ? statSync(path).size : 0;
       this.db.prepare("INSERT INTO chat_versions(id,family,file,request_id,target,body,prefix_end) VALUES(?,?,?,?,?,?,?)")
         .run(id, original.family, file, requestId, target, text, prefixEnd);
-      const response = await chat.send(text, requestId);
+      const response = await chat.send(text, requestId, owner, { historical: true });
       if (response.handled) throw conflict("Pi 将这段文字作为本地命令处理，未生成对话版本。");
       submitted = true;
       for (let attempt = 0; attempt < 100; attempt++) {

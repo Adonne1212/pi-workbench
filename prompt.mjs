@@ -67,3 +67,5 @@ export function promptFor(task, cwd, { skills = [] } = {}) {
     "当前有效任务规格：\n" + JSON.stringify(spec, null, 2),
   ].join("\n\n");
 }
+
+export function isResumeShortcut(text) { return /^继续[。！.!]?$/.test(text.trim()); }

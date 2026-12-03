@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, linkSync, unlinkSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { checkPath } from "./artifacts.mjs";
-import { inspectWorkspace, git, isBranchBlock } from "./workspace.mjs";
+import { isolateWorkspace, inspectWorkspace, git, isBranchBlock } from "./workspace.mjs";
 import { reviewToken } from "./store.mjs";
 
 const docs = new Set([".md",".markdown",".txt",".csv",".pdf",".docx",".pptx",".xlsx",".png",".jpg",".jpeg",".webp"]);
@@ -44,7 +44,7 @@ function documentInfo(store, task, index) {
     if (!stat.isFile() || stat.size > limit) throw Error("审阅文件不可读或超过 64 MB。");
     bytes = readFileSync(source);
   }
-  const root = realpathSync(task.workspace.isolated ? task.workspace.root : cwd);
+  const root = realpathSync(task.workspace.isolated ? task.workspace.sourceCwd || task.workspace.root : cwd);
   const target = resolve(root,relative(cwd,source));
   pathIn(root,target);
   const extension = extname(source).toLowerCase();
@@ -120,7 +120,7 @@ export function recoverTask(store,{id,token}) {
     const task=state.tasks[id], choice=recoveryOptions(task).options.find(o=>o.token===token);
     if (!choice) throw Error("分支或任务已更新，请重新查看续做位置。");
     const old=task.workspace;
-    task.workspace={...old,cwd:join(store.directory,"worktrees",task.id+"-"+randomUUID()),branch:"HEAD (detached)",commit:choice.revision,isolated:true};
+    task.workspace=isolateWorkspace(old, join(store.directory,"worktrees",task.id+"-"+randomUUID()), choice.revision);
     task.recovery={at:Date.now(),from:old.cwd,branch:old.branch,selected:choice.label,commit:choice.revision,blockedRun:task.run?.id};
     task.notes.push("已选择从"+choice.label+"（"+choice.revision+"）的独立工作树续做。原工作目录："+old.cwd+"。仅在新工作树执行本轮修改。原项目内的目标路径映射为新工作树中的相对路径；先核对上一次成果，未提交改动不会自动带入。");
     task.status="queued";task.updatedAt=Date.now();task.activity="已确认续做位置，等待执行";

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export function git(cwd, ...args) {
   return execFileSync("git", args, {
@@ -31,13 +31,28 @@ export function isBranchBlock(task) {
      "The saved detached checkout moved to a different commit."].includes(task.report?.summary));
 }
 
+// root identifies the original checkout; cwd is where this task actually runs.
+export function isolateWorkspace(workspace, worktreeRoot, commit = workspace.commit) {
+  const sourceCwd = workspace.sourceCwd || (workspace.isolated ? workspace.root : workspace.cwd);
+  const subdir = relative(workspace.root, sourceCwd);
+  if (subdir === ".." || subdir.startsWith(".." + sep) || isAbsolute(subdir)) throw Error("登记目录不在原工作树内。");
+  return { ...workspace, sourceCwd, worktreeRoot, cwd: join(worktreeRoot, subdir), branch: "HEAD (detached)", commit, isolated: true };
+}
+
+export function checkoutRoot(workspace) {
+  return workspace.isolated ? workspace.worktreeRoot || workspace.cwd : workspace.root;
+}
+
 export function prepareWorkspace(workspace) {
-  if (workspace.isolated && !existsSync(workspace.cwd)) {
-    mkdirSync(dirname(workspace.cwd), { recursive: true });
-    git(workspace.root, "worktree", "add", "--detach", "--", workspace.cwd, workspace.commit);
+  const checkout = checkoutRoot(workspace);
+  if (workspace.isolated && !existsSync(checkout)) {
+    mkdirSync(dirname(checkout), { recursive: true });
+    git(workspace.root, "worktree", "add", "--detach", "--", checkout, workspace.commit);
   }
+  if (workspace.isolated && !existsSync(workspace.cwd))
+    throw Error("登记的子目录在本次工作树提交中不存在，请核对提交和目录。");
   const current = inspectWorkspace(workspace.cwd, workspace.branch === null ? "read" : "write");
-  if (current.project !== workspace.project || current.branch !== workspace.branch) {
+  if (current.project !== workspace.project || current.branch !== workspace.branch || (workspace.isolated && relative(current.root, realpathSync(checkout)) !== "")) {
     throw Object.assign(new Error("任务登记的位置或分支已经变化。"), {code:"WORKSPACE_CHANGED"});
   }
   if (!workspace.isolated && workspace.branch === "HEAD (detached)" && current.commit !== workspace.commit) {

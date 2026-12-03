@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
+import { checkoutRoot, isolateWorkspace, inspectWorkspace, isBranchBlock } from "./workspace.mjs";
 import { saveSources } from "./paper-sources.mjs";
 import { captureArtifacts } from "./artifacts.mjs";
 
@@ -128,9 +128,9 @@ function noDuplicate(state, candidate, exceptId) {
 function isolateWriter(state, task, directory) {
   const conflict = Object.values(state.tasks).some(other => other.id !== task.id &&
     other.status !== "draft" && unfinished.has(other.status) && other.mode === "write" &&
-    other.workspace.project === task.workspace.project && other.workspace.cwd === task.workspace.cwd);
+    other.workspace.project === task.workspace.project && checkoutRoot(other.workspace) === checkoutRoot(task.workspace));
   if (task.mode === "write" && conflict) {
-    task.workspace = { ...task.workspace, cwd: join(directory, "worktrees", task.id), branch: "HEAD (detached)", isolated: true };
+    task.workspace = isolateWorkspace(task.workspace, join(directory, "worktrees", task.id));
   }
 }
 
@@ -224,20 +224,13 @@ export class TaskStore {
 
       const id = randomUUID().slice(0, 12);
       const workspace = { ...input.workspace };
-      const conflictingWriter = Object.values(state.tasks).some(task =>
-        task.mode === "write" && task.status !== "draft" && unfinished.has(task.status) && task.workspace.project === workspace.project &&
-        task.workspace.cwd === workspace.cwd);
-      if (input.mode === "write" && conflictingWriter) {
-        workspace.cwd = join(this.directory, "worktrees", id);
-        workspace.branch = "HEAD (detached)";
-        workspace.isolated = true;
-      }
       const now = Date.now();
       const task = {
         id, title, objective, acceptance, checks, needsReview, workspace, mode: input.mode,
         status: "queued", priority: 0, createdAt: now, updatedAt: now,
         notes: [], evidence: [], report: null, run: null, activity: "",
       };
+      isolateWriter(state, task, this.directory);
       state.tasks[id] = task;
       state.focus = id;
       return task;
@@ -404,6 +397,8 @@ export class TaskStore {
       const task = tasks.filter(task => task.status === "queued")
         .sort(compareExecutionOrder)[0];
       if (!task) return undefined;
+      // Pre-upgrade queues can contain overlapping writers which have never been dispatched.
+      if (!task.run && task.mode === "write" && !task.workspace.isolated) isolateWriter(state, task, this.directory);
       const now = Date.now();
       if (task.report) {
         task.reportHistory ??= [];

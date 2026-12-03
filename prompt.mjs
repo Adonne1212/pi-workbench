@@ -1,3 +1,4 @@
+import { criterionId } from "./web/task-rules.js";
 import { sourceLabel } from "./paper-sources.mjs";
 const outcomes = new Set(["complete", "ready", "decision", "blocked"]);
 
@@ -44,7 +45,7 @@ export function promptFor(task, cwd, { skills = [] } = {}) {
     access: task.mode, deliverables: task.deliverables ?? [],
     steps: (task.steps ?? []).map((action, index) => ({ id: "S" + (index + 1), action })),
     constraints: task.constraints ?? [],
-    acceptance: task.acceptance.map((criterion, index) => ({ id: "AC-" + String(index + 1).padStart(2, "0"), criterion })),
+    acceptance: task.acceptance.map((criterion, index) => ({ id: criterionId(index), criterion })),
     exactVerificationCommands: task.checks,
     selectedSkills: skills.map(({ id, path, hash, name }) => ({ id, path, hash, name })),
     ...(task.sources?.length ? { sources: task.sources.map(sourceLabel) } : {}),

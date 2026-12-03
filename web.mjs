@@ -25,6 +25,7 @@ const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.css", ["app.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/task-rules.js", ["task-rules.js", "text/javascript; charset=utf-8"]],
   ["/ui-core.js", ["ui-core.js", "text/javascript; charset=utf-8"]],
 ]);
 
@@ -249,7 +250,7 @@ export function publicTask(task) {
   return {
     id: task.id, title: task.title, objective: task.objective, status: task.status, priority: task.priority,
     branchBlocked: isBranchBlock(task), hidden: isTaskHidden(task), visibilityVersion: visibilityVersion(task),
-    workspace: { cwd: task.workspace.cwd, projectName: basename(task.workspace.root || task.workspace.cwd), branch: task.workspace.branch, isolated: Boolean(task.workspace.isolated) },
+    workspace: { cwd: task.workspace.cwd, projectRoot: task.workspace.root || task.workspace.cwd, projectName: basename(task.workspace.root || task.workspace.cwd), branch: task.workspace.branch, isolated: Boolean(task.workspace.isolated) },
     mode: task.mode, activity: task.activity, acceptance: task.acceptance, checks: task.checks,
     revision: task.revision ?? 1, workflowVersion: task.workflowVersion ?? 1,
     steps: task.steps ?? [], constraints: task.constraints ?? [], deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [],

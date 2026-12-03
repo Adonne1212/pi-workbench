@@ -1,9 +1,4 @@
-// The desk and the scheduler use the same order, including ties within a millisecond.
-export function compareExecutionOrder(a, b) {
-  const running = Number(b.status === "running") - Number(a.status === "running");
-  return running || (b.priority ?? 0) - (a.priority ?? 0)
-    || (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id);
-}
+export { compareExecutionOrder, reviewRows } from "./task-rules.js";
 
 // Shared, dependency-free browser helpers. Rendering always uses DOM text nodes.
 export function splitLines(value) {
@@ -205,4 +200,24 @@ export function renderMarkdown(document, input, { onCopy = () => {} } = {}) {
     paragraph.push(line);
   }
   flush(); return root;
+}
+
+// Use the shortest distinguishing suffix only for projects with the same basename.
+export function projectLabels(tasks) {
+  const groups = new Map(), labels = new Map();
+  for (const task of tasks) {
+    const root = task.workspace?.projectRoot;
+    if (!root) continue;
+    const parts = root.split(/[\\/]/).filter(Boolean), name = parts.at(-1)?.toLowerCase();
+    if (!name) continue;
+    if (!groups.has(name)) groups.set(name, new Map());
+    groups.get(name).set(root, parts);
+  }
+  for (const paths of groups.values()) for (const [root, parts] of paths) {
+    let depth = 1;
+    while (depth < parts.length && [...paths].some(([other, segments]) =>
+      other !== root && segments.slice(-depth).join("/").toLowerCase() === parts.slice(-depth).join("/").toLowerCase())) depth++;
+    labels.set(root, parts.slice(-depth).join("/"));
+  }
+  return labels;
 }

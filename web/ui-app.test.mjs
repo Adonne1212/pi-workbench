@@ -104,7 +104,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {} }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { projectLabels, reviewRows, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -1361,6 +1361,25 @@ test('a failed storage write cannot silently move unsaved input to another task'
   assert.equal(f.get('prompt').value, '');
   f.state.focus = f.task.id; await f.poll();
   assert.equal(f.get('prompt').value, '只能暂存在输入框的内容');
+});
+
+test('review accounts for every formal criterion even with duplicate and unknown claims', async () => {
+  const f=fixture(); f.task.status='ready'; f.task.acceptance=['甲条件','乙条件','丙条件'];
+  f.task.report={summary:'完成',at:1,artifacts:[],reportedChecks:['AC-01','AC-01','AC-99'].map(id=>({id,status:'PASS',evidence:'自报'}))};
+  await f.settle(); await f.get('task-tab').click();
+  const rows=f.get('detail-body').querySelectorAll('tr').map(row=>row.textContent);
+  assert.ok(rows.some(row=>/甲条件.*重复/.test(row)));
+  assert.ok(rows.some(row=>/乙条件.*未回报/.test(row)));
+  assert.ok(rows.some(row=>/丙条件.*未回报/.test(row)));
+  assert.ok(rows.some(row=>/AC-99.*未列入简报/.test(row)));
+});
+test('project names distinguish same-named roots and original paths are searchable', async () => {
+  const f=fixture(); f.state.tasks=['甲公司','乙公司'].map((parent,i)=>({...f.task,id:'task-'+i,title:'更新报告',
+    workspace:{projectName:'portal', projectRoot:'D:/'+parent+'/portal',cwd:'D:/temporary/'+i}}));
+  await f.settle();
+  assert.deepEqual(f.get('task-list').querySelectorAll('.task-dir').map(n=>n.textContent).sort(), ['乙公司/portal','甲公司/portal'].sort());
+  f.get('task-search').value='甲公司';await f.get('task-search').fire('input');
+  assert.deepEqual(f.get('task-list').querySelectorAll('.task-row').map(row=>row.dataset.taskId), ['task-0']);
 });
 
 test("an unresolved delivery requires an explicit decision before starting a fresh request", async () => {

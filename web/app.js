@@ -1,4 +1,4 @@
-import { compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { projectLabels, reviewRows, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -341,10 +341,11 @@ function taskGroup(title, key, hasHold, className) {
   group.addEventListener("toggle",()=>{ if (group.isConnected) saveLocal(storageKey,!group.open); });
   group.append(summary); return group;
 }
-function projectName(task) { return task.workspace?.projectName || folder(task.workspace?.cwd); }
+let labelsByRoot = new Map();
+function projectName(task) { return labelsByRoot.get(task.workspace?.projectRoot) || task.workspace?.projectName || folder(task.workspace?.cwd); }
 function renderSidebar() {
   const selectedId = view === "overview" ? null : view === "task" ? viewTaskId || state.focus : state.focus;
-  const key = JSON.stringify([filter, taskSearch, selectedId, newDraft, state.tasks.map(t => [t.id, t.title, t.status, t.stopping, Boolean(t.run?.stopUnconfirmed), t.updatedAt,t.hidden,t.priority,t.createdAt,projectName(t)])]);
+  const key = JSON.stringify([filter, taskSearch, selectedId, newDraft, state.tasks.map(t => [t.id, t.title, t.status, t.stopping, Boolean(t.run?.stopUnconfirmed), t.updatedAt,t.hidden,t.priority,t.createdAt,t.workspace?.projectRoot,projectName(t)])]);
   if (key === sidebarKey) return; sidebarKey = key;
   const needsAttention = task => attention.has(task.status) || Boolean(task.run?.stopUnconfirmed);
   const visible = state.tasks.filter(t => !t.hidden), hidden = state.tasks.filter(t=>t.hidden);
@@ -354,7 +355,7 @@ function renderSidebar() {
   ui["filter-hidden"].setAttribute("aria-pressed",String(filter==="hidden"));
   ui["filter-all"].setAttribute("aria-pressed", String(filter === "all")); ui["filter-attention"].setAttribute("aria-pressed", String(filter === "attention"));
   const rank = task => task.run?.stopUnconfirmed ? 1 : ["running", "queued"].includes(task.status) ? 0 : needsAttention(task) ? 1 : task.status === "done" ? 2 : 3;
-  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, projectName(t), folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : (b.priority || 0) - (a.priority || 0) || b.updatedAt - a.updatedAt));
+  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, projectName(t), t.workspace?.projectRoot, folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : (b.priority || 0) - (a.priority || 0) || b.updatedAt - a.updatedAt));
   const rows = []; let previousGroup = -1, section;
   for (const task of tasks) {
     const group = rank(task);
@@ -1252,9 +1253,11 @@ function resultView(task) {
   if (canNote.has(task.status)) add("补充或更正", "note");
   actions.append(discussionButton(task)); root.append(actions);
   if (taskFeedback.has(task.id)) { const feedback = el("p", "task-feedback", taskFeedback.get(task.id)); feedback.setAttribute("role", "status"); root.append(feedback); }
+  const checks = report ? reviewRows(task.acceptance || [], report.reportedChecks || []) : [];
   if (task.status === "ready" || task.status === "done") {
-    const ledger = el("div","review-ledger"), reportCount = report?.reportedChecks?.length || 0;
-    for (const [label,value] of [["交付文件", String(report?.artifacts?.filter(p => typeof p === "string").length || 0) + " 份"],["执行器自报验收", reportCount ? String(reportCount) + " 项" : "未提供"],["人工审核", task.status === "done" ? "已结项" : "尚未确认"]]) {
+    const ledger = el("div","review-ledger");
+    const matched = checks.filter(row => row.criterion && row.matches.length === 1).length;
+    for (const [label,value] of [["交付文件", String(report?.artifacts?.filter(p => typeof p === "string").length || 0) + " 份"],["执行器自报验收", matched + " / " + (task.acceptance?.length || 0) + " 项有明确回报"],["人工审核", task.status === "done" ? "已结项" : "尚未确认"]]) {
       const entry = el("div","review-ledger-entry"); entry.append(el("span","",label),el("strong","",value)); ledger.append(entry);
     }
     root.append(ledger);
@@ -1292,17 +1295,19 @@ function resultView(task) {
   if (report?.summary) { const summary = section("本次结果", markdown(report.summary)); summary.classList.add("result-summary"); root.append(summary); }
   if (report?.limitations?.length) { const limitations = section("未完成或未核实事项", plainList(report.limitations)); limitations.classList.add("report-limitations"); limitations.classList.add("result-limitations"); root.append(limitations); }
   if (report?.next) root.append(section(task.status === "decision" ? "需要你决定" : "下一步", markdown(report.next)));
-  if (report?.reportedChecks?.length) {
+  if (checks.length) {
     const wrapper = el("div", "prose"), scroll = el("div", "table-wrap"), table = el("table"), head = el("thead"), header = el("tr"), body = el("tbody");
     for (const title of ["验收项", "执行器回报", "证据"]) { const cell = el("th", "", title); cell.scope = "col"; header.append(cell); }
     head.append(header);
-    for (const check of report.reportedChecks) {
+    for (const check of checks) {
       const row = el("tr"), item = el("td"), status = el("td"), evidence = el("td");
-      const index = /^AC-(\d+)$/.exec(check.id)?.[1];
       item.append(el("span", "check-id", check.id));
-      if (index && task.acceptance?.[Number(index) - 1]) item.append(el("div", "", task.acceptance[Number(index) - 1]));
-      const label = el("span", "check-status", { PASS: "通过", FAIL: "未通过", NOT_RUN: "未执行" }[check.status] || check.status); label.dataset.status = check.status;
-      status.append(label); evidence.append(markdown(check.evidence || "未提供证据")); row.append(item, status, evidence); body.append(row);
+      if (check.criterion) item.append(el("div", "", check.criterion));
+      const statuses = { PASS: "通过", FAIL: "未通过", NOT_RUN: "未执行", missing: "未回报", duplicate: "重复回报", unknown: "未列入简报" };
+      const label = el("span", "check-status", statuses[check.status] || check.status); label.dataset.status = check.status;
+      status.append(label);
+      for (const claim of check.matches) evidence.append(markdown((["duplicate","unknown"].includes(check.status) ? statuses[claim.status] + " · " : "") + (claim.evidence || "未提供证据")));
+      row.append(item, status, evidence); body.append(row);
     }
     table.append(head, body); scroll.append(table); wrapper.append(scroll);
     root.append(section("逐项验收回报", el("p", "muted small", "以下为执行器自报结果。审核时请结合交付物和实际检查记录核对。"), wrapper));
@@ -1536,6 +1541,7 @@ function renderComposer() {
   refreshInlineEditor();
 }
 function render() {
+  labelsByRoot = projectLabels(state.tasks);
   ui.connection.dataset.state = state.connection; ui["connection-label"].textContent = state.connection === "online" ? "已连接" : state.connection === "starting" ? "正在连接" : "已断开";
   ui.connection.title = state.model ? "当前模型：" + state.model : "本机 Pi 连接";
   ui["project-dir"].textContent = folder(state.directory); ui["project-dir"].title = state.directory || "";

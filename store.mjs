@@ -1,4 +1,4 @@
-import { compareExecutionOrder } from "./web/ui-core.js";
+import { compareExecutionOrder } from "./web/task-rules.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";

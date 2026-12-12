@@ -127,6 +127,8 @@ export class PiConversation {
       this.activity = update.message;
       if (event.type === "compaction_start") this.busy = true;
       if (event.type === "compaction_end" && event.reason === "manual" && !this.turnActive && !this.deliveryUnknown) this.busy = false;
+    } else if (event.type === "extension_ui_request" && event.method === "notify" && this.activeRequest && event.message?.startsWith("任务操作：")) {
+      this.receipts?.recordShortcut(this.activeRequest, event.message.slice(5, 505));
     } else if (event.type === "response") {
       const waiter = this.pending.get(event.id);
       if (waiter) {
@@ -199,7 +201,7 @@ export class PiConversation {
     const promise = this.request("prompt", { message: text }).then(result => {
       this.receipts?.acknowledge(requestId, result.disposition === "handled");
       if (result.disposition === "handled") { this.activeRequest = null; this.busy = false; this.activity = ""; }
-      return { ok: true, clientMessageId: clientMessageId ?? null, ...(result.disposition === "handled" && { handled: true }) };
+      return { ok: true, clientMessageId: clientMessageId ?? null, ...(result.disposition === "handled" && { handled: true, ...this.receipts?.shortcut(requestId) }) };
     }).catch(error => {
       if (error.code === "RPC_REJECTED") {
         this.receipts?.rejected(requestId);

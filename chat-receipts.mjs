@@ -8,7 +8,9 @@ export class ChatReceipts {
     db.exec(`CREATE TABLE IF NOT EXISTS chat_requests (
       id TEXT PRIMARY KEY, body TEXT NOT NULL, expected TEXT NOT NULL, focus TEXT,
       session TEXT, start_offset INTEGER, end_offset INTEGER, message_id TEXT, state TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS shortcut_replies (id TEXT PRIMARY KEY, text TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS chat_requests_message ON chat_requests(message_id)`);
+    this.owners = db.prepare("SELECT focus,session FROM chat_requests WHERE message_id=? AND body=?");
   }
 
   get(id) { return this.db.prepare("SELECT * FROM chat_requests WHERE id=?").get(id); }
@@ -43,7 +45,15 @@ export class ChatReceipts {
     if (row.body !== body || row.expected !== JSON.stringify([expectedFocus !== undefined, expectedFocus]))
       throw conflict("同一发送编号不能用于不同内容或任务。");
     if (["pending","unknown"].includes(row.state)) throw Object.assign(conflict("这条消息曾经提交，接收结果尚未确认。请先核对对话和任务记录，避免重复执行。"), { code: "CHAT_DELIVERY_UNKNOWN" });
-    return { ok: true, clientMessageId: row.id, ...(row.state === "handled" && { handled: true }) };
+    return { ok: true, clientMessageId: row.id, ...(row.state === "handled" && { handled: true, ...this.shortcut(row.id) }) };
+  }
+
+  shortcut(id) {
+    return this.db.prepare("SELECT text AS feedback FROM shortcut_replies WHERE id=?").get(id) || {};
+  }
+
+  recordShortcut(id, text) {
+    this.db.prepare("INSERT OR REPLACE INTO shortcut_replies VALUES(?,?)").run(id, text);
   }
 
   recordMessage(id, message) {
@@ -58,7 +68,7 @@ export class ChatReceipts {
   rejected(id) { this.db.prepare("DELETE FROM chat_requests WHERE id=? AND state='pending'").run(id); }
 
   focusOf(message, session) {
-    const rows = this.db.prepare("SELECT focus,session FROM chat_requests WHERE message_id=? AND body=?").all(message.id, message.text);
+    const rows = this.owners.all(message.id, message.text);
     const local = rows.filter(row => row.session === session);
     // Forked sessions retain prefix messages. Ambiguous and pre-upgrade messages belong to global discussion.
     const owners = new Set((local.length ? local : rows).map(row => row.focus));

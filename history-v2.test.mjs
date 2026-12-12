@@ -62,3 +62,16 @@ test("discussion reads an isolated task's actual checkout and rejects replacemen
   assert.match(result.content, /隔离任务中的最新内容/);
   assert.throws(() => readProjectContext({ ...workspace, project: join(base, "another.git") }, { path: "note.md" }), /项目不一致/);
 });
+
+test("shared chat follows turn ownership and ancestry across projects and forks", async t => {
+  const main = fixture(t), file = join(main,"main.jsonl");
+  const entry = (id,parentId,role,timestamp) => ({type:"message",id,parentId,message:{role,timestamp,content:"标记 "+id}});
+  writeFileSync(file,[{type:"session",cwd:main},entry("a",null,"user",1),entry("b","a","user",2),
+    entry("answer","a","assistant",3),entry("old","b","assistant",4),entry("unknown","answer","user",5)]
+    .map(e=>JSON.stringify(e)).join("\n"));
+  const options = {mainDir:main, activeFile:file, branchIds:new Set(["a","answer","unknown"]),
+    projectOfUser: message => ({"user:1":"A","user:2":"B"})[message.id]};
+  assert.deepEqual((await readHistory(main,"A","标记",options)).map(hit=>hit.excerpt),["标记 answer","标记 a"]);
+  assert.deepEqual(await readHistory(main,"B","标记",options),[]);
+  assert.deepEqual(await readHistory(main,main,"标记",options),[]);
+});

@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { TaskStore } from "./store.mjs";
 import { inspectWorkspace } from "./workspace.mjs";
+import { ChatReceipts } from "./chat-receipts.mjs";
 import { readHistory } from "./history.mjs";
 import { selectSources, sourceLabel } from "./paper-sources.mjs";
 import { readDiscussionMaterial } from "./context.mjs";
@@ -51,6 +52,7 @@ export default function workbench(pi: ExtensionAPI) {
   const agentDir = process.env.PI_WORKBENCH_AGENT_DIR;
   if (!directory || !agentDir) throw new Error("Start the workbench through launch.mjs.");
   const store = new TaskStore(directory);
+  const receipts = new ChatReceipts(store.db);
   let timer: ReturnType<typeof setInterval> | undefined;
   let uiContext: ExtensionContext | undefined;
   let priorStatuses = new Map<string, string>();
@@ -167,10 +169,10 @@ export default function workbench(pi: ExtensionAPI) {
     if (current().status === "draft") return;
     try {
       const task = store.control("resume", current().id, undefined);
-      uiContext?.ui.notify(clean(task.title) + " · " + labels[task.status] + " · " + clean(task.workspace.cwd), "info");
+      uiContext?.ui.notify("任务操作：" + clean(task.title) + " · " + labels[task.status], "info");
       tick();
     } catch (error) {
-      uiContext?.ui.notify(clean(String(error)), "warning");
+      uiContext?.ui.notify("任务操作：" + clean(current().status === "done" ? current().title + " 已结项。可查看成果或创建后续任务。" : String(error)), "warning");
     }
     turnFocus = undefined;
     return { action: "handled" as const };
@@ -365,10 +367,12 @@ export default function workbench(pi: ExtensionAPI) {
       if (params.id && params.directory) throw new Error("Choose either a task id or a confirmed project directory.");
       const task = params.directory ? undefined : current(params.id);
       const workspace = task ? task.workspace : inspectWorkspace(params.directory, "read");
+      const tasks = store.read().tasks;
       return reply({ project: workspace.root, hits: await readHistory([
         join(agentDir, "sessions"), join(directory, "main-session"), join(directory, "sessions"),
       ], workspace.project, params.query, {
         activeFile: ctx.sessionManager.getSessionFile(), branchIds: new Set(ctx.sessionManager.getBranch().map(entry => entry.id)),
+        projectOfUser: (message, file) => tasks[receipts.focusOf(message, file)]?.workspace.project,
         mainDir: join(directory, "main-session"), workerDir: join(directory, "sessions"), taskId: task?.id,
         includeOtherVersions: params.includeOtherVersions === true,
       }) });

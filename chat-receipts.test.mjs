@@ -64,3 +64,12 @@ test("an unknown request cannot claim a later same-text user entry after another
   assert.deepEqual(next.replay(next.get("new-request"), text, "B"), { ok: true, clientMessageId: "new-request" });
   assert.equal(next.focusOf(message, f.session), "B");
 });
+
+test("a handled shortcut replays its visible outcome after restart", t => {
+  const f = fixture(t), id = "resume-on-done";
+  f.receipts.begin(id,"继续","A","A",f.session);
+  f.receipts.recordShortcut(id,"任务 A 已结项");
+  f.receipts.acknowledge(id,true);
+  const reopened = f.restart();
+  assert.equal(reopened.replay(reopened.get(id),"继续","A").feedback,"任务 A 已结项");
+});

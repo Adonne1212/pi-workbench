@@ -40,19 +40,30 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
     git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture");
     const check = "node -e \"import('./predict.mjs').then(m=>{if(m.target(2)!==3)process.exit(1)})\"";
     let id, workerRead = false; const errors = [];
+    const historyMarker = "project-owned-marker-912";
+    let historyDirectory, historyHits;
+    const repeatCheck = "node check-once.cjs";
+    writeFileSync(join(code,"check-once.cjs"), "const fs=require('node:fs'); if(fs.existsSync('.checked')) process.exit(1); fs.writeFileSync('.checked','1');");
+    let repeats = 0;
     const tool = (name, args) => ({ tool_calls: [{ index: 0, id: "call_" + name, type: "function",
       function: { name, arguments: JSON.stringify(args) } }] });
     function answer(request) {
       const last = request.messages.at(-1);
       const previous = request.messages.findLast(m => m.role === "assistant" && m.tool_calls)?.tool_calls[0].function.name;
       if (request.tools?.some(item => item.function.name === "workbench_create")) {
+        if (historyDirectory) {
+          if (last.role !== "tool") return tool("workbench_history", {directory:historyDirectory, query:historyMarker});
+          historyHits = JSON.parse(last.content).hits;
+          return {content:"检索已结束"};
+        }
+        if (last.role === "user" && JSON.stringify(last.content).includes(historyMarker)) return {content:"收到项目记录"};
         if (last.role !== "tool") return tool("workbench_read", { directory: library, path: "method.pdf", page: 2 });
         if (previous === "workbench_read") {
           const read = JSON.parse(last.content);
           assert.ok(read.content.includes(line)); id = read.sourceId;
           return tool("workbench_create", { directory: code, title: "Align prediction target", access: "write",
             objective: "Apply the selected target alignment.", steps: ["Check the excerpt and correct predict.mjs."],
-            deliverables: ["predict.mjs"], acceptance: ["The target of step two is step three."], checks: [check], sourceIds: [id] });
+            deliverables: ["predict.mjs"], acceptance: ["The target of step two is step three."], checks: [check, repeatCheck], sourceIds: [id] });
         }
         assert.equal(JSON.parse(last.content).status, "draft");
         return { content: "草稿已就绪" };
@@ -68,6 +79,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
         return tool("edit", { path: "predict.mjs", edits: [{ oldText: "t => t;", newText: "t => t + 1;" }] });
       }
       if (previous === "edit") return tool("bash", { command: check });
+      if (previous === "bash" && repeats++ < 2) return tool("bash", {command:repeatCheck});
       return { content: JSON.stringify({ outcome: "ready", summary: "Changed predict.mjs using method.pdf p. 2",
         artifacts: ["predict.mjs"], checks: [{id:"AC-01",status:"PASS",evidence:"numeric target check"}] }) };
     }
@@ -110,6 +122,15 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.equal((await post("/api/chat", { text: "请用选定论文的第二页整理一个代码任务草稿。", clientMessageId: "source-paper-test" })).status, 202);
       const draft = (await waitFor(s => !s.busy && s.tasks[0]?.status === "draft")).tasks[0];
       assert.deepEqual(draft.sources.map(s => s.id), [id]);
+      assert.equal((await post("/api/chat",{text:historyMarker,expectedFocus:draft.id,clientMessageId:"record-history-marker"})).status,202);
+      await waitFor(s => !s.busy && s.messages.some(message => message.text === "收到项目记录"));
+      for (const target of [code, library]) {
+        historyDirectory = target; historyHits = undefined;
+        assert.equal((await post("/api/chat",{text:"核对登记的项目记录"})).status,202);
+        await waitFor(s => !s.busy && Array.isArray(historyHits));
+        assert.equal(historyHits.some(hit => hit.excerpt.includes(historyMarker)), target === code);
+      }
+      historyDirectory = undefined;
       const getSource = kind => fetch(app.origin + "/api/tasks/" + draft.id + "/sources/" + id + "/" + kind);
       assert.equal((await getSource("pdf")).status, 200);
       assert.equal((await post("/api/drafts/update", {id:draft.id,expectedRevision:draft.revision,patch:{sourceIds:["unknown"]}})).status, 409);
@@ -121,9 +142,17 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.equal((await post("/api/drafts/publish", { id: draft.id, expectedRevision: draft.revision })).status, 200);
       const task = (await waitFor(s => ["ready","blocked","decision"].includes(s.tasks[0]?.status))).tasks[0];
       assert.equal(task.status, "ready", JSON.stringify(task.report)); assert.ok(workerRead);
-      assert.deepEqual(task.report.sourceReads, [id]); assert.equal(task.evidence.some(x => x.command === check), true);
+      assert.deepEqual(task.report.sourceReads, [id]); assert.equal(task.evidence.some(x => x.command === check && x.passed), true);
+      assert.deepEqual(task.evidence.filter(x => x.command === repeatCheck).map(x => x.passed), [false]);
+      assert.ok(task.report.limitations.some(line => line.includes(repeatCheck)));
       assert.match(readFileSync(sourceFile,"utf8"), /t => t \+ 1/);
       assert.ok(!task.accepted);
+      assert.equal((await post("/api/tasks/control", { action:"accept", id:task.id, value:"已核对修改和预测结果。" })).status,200);
+      const shortcut = {text:"继续", expectedFocus:task.id, clientMessageId:"resume-completed-task"};
+      const response = await (await post("/api/chat", shortcut)).json();
+      assert.equal(response.handled, true);
+      assert.match(response.feedback, /已结项/);
+      assert.deepEqual(await (await post("/api/chat", shortcut)).json(), response);
     } finally {
       if (app) await app.close();
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

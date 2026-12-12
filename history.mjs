@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { inspectWorkspace } from "./workspace.mjs";
-import { lfLines } from "./rpc-stream.mjs";
+import { lfLines, userText } from "./rpc-stream.mjs";
 
 export async function readHistory(root, project, query, options = {}) {
   const needle = query?.trim().toLowerCase();
@@ -40,6 +40,8 @@ export async function readHistory(root, project, query, options = {}) {
     .sort((a, b) => rank[a.source] - rank[b.source] || b.time - a.time)) {
     const input = createReadStream(file);
     const recent = [];
+    const ownedConversation = options.projectOfUser && ["current_conversation", "other_conversation_version"].includes(source);
+    const entryProjects = new Map();
     let lineNumber = 0;
     try {
       for await (const line of lfLines(input)) {
@@ -47,6 +49,7 @@ export async function readHistory(root, project, query, options = {}) {
         if (lineNumber === 1) {
           const header = JSON.parse(line);
           if (header.type !== "session" || typeof header.cwd !== "string") break;
+          if (ownedConversation) continue;
           if (!projects.has(header.cwd)) {
             try { projects.set(header.cwd, inspectWorkspace(header.cwd, "read").project); }
             catch { projects.set(header.cwd, null); }
@@ -55,10 +58,18 @@ export async function readHistory(root, project, query, options = {}) {
           matchingFiles++;
           continue;
         }
-        if (!line.toLowerCase().includes(needle)) continue;
+        if (!ownedConversation && !line.toLowerCase().includes(needle)) continue;
         let entry;
         try { entry = JSON.parse(line); }
         catch { continue; }
+        if (ownedConversation) {
+          const msg = entry.type === "message" && entry.message;
+          const owner = msg?.role === "user"
+            ? options.projectOfUser({ id: "user:" + msg.timestamp, text: userText(msg) }, file)
+            : entryProjects.get(entry.parentId);
+          entryProjects.set(entry.id, owner);
+          if (owner !== project) continue;
+        }
         if (source === "current_conversation" && options.branchIds && !options.branchIds.has(entry.id)) continue;
         const message = entry.type === "message" && entry.message;
         if (!message || !["user", "assistant"].includes(message.role)) continue;

@@ -1647,7 +1647,8 @@ ui.composer.addEventListener("submit", async event => {
   if (!pendingSubmission || pendingSubmission.input !== input || pendingSubmission.correctionKey !== correctionKey) pendingSubmission = { id: crypto.randomUUID(), input, correctionKey };
   const request = pendingSubmission; sending = true; saveComposer(); renderComposer();
   try {
-    await post("/api/chat", { text, clientMessageId: request.id, expectedFocus: composerOwner });
+    const receipt = await post("/api/chat", { text, clientMessageId: request.id, expectedFocus: composerOwner });
+    if (receipt?.handled) showNotice(receipt.feedback || "快捷操作已处理，请核对任务状态。");
     if (ui.prompt.value.trim() === input && (correction?.id || "") === correctionKey) { ui.prompt.value = ""; correction = null; composerRevision += 1; }
     pendingSubmission = null; saveComposer(); await refresh();
   } catch (error) {

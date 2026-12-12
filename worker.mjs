@@ -202,6 +202,7 @@ export async function executePi(store, task, cwd, {
           grep: "正在检索内容", find: "正在查找文件", ls: "正在查看目录" };
         store.progress(task.id, runId, {
           activity: names[event.toolName] ?? "正在执行任务步骤",
+          ...(commands.has(event.toolCallId) && { check: command, callId: event.toolCallId, starting: true }),
           invalidate: task.mode === "write" && (["edit", "write"].includes(event.toolName) ||
             (event.toolName === "bash" && !commands.has(event.toolCallId))),
         });
@@ -214,8 +215,9 @@ export async function executePi(store, task, cwd, {
         }
         skillReads.delete(event.toolCallId);
         const check = commands.get(event.toolCallId);
-        if (check && event.isError === false && Number.isFinite(event.durationMs)) {
-          store.progress(task.id, runId, { activity: "已执行检查：" + check, check });
+        if (check) {
+          const passed = event.isError === false && Number.isFinite(event.durationMs);
+          store.progress(task.id, runId, { activity: (passed ? "检查通过：" : "检查未通过：") + check, check, passed, callId: event.toolCallId });
         }
         commands.delete(event.toolCallId);
       } else if (event.type === "message_end") {

@@ -270,9 +270,11 @@ test('review guards preserve stop holds and explicit acceptance, with compatible
   f.store.update(state => { state.tasks[task.id].run.stopUnconfirmed = false; });
   const latest = reviewToken(f.store.read().tasks[task.id]);
   const options = { expectedReview: latest, clientActionId: 'review-accept-0001' };
-  assert.equal(f.store.control('accept', task.id, '人工审核：通过并结项。', options).status, 'done');
-  assert.equal(f.store.control('accept', task.id, '人工审核：通过并结项。', options).status, 'done');
-  assert.equal(f.store.read().tasks[task.id].accepted.note, '人工审核：通过并结项。');
+  assert.throws(() => f.store.control('accept', task.id, '人工审核：通过并结项。', options), /记录仍然通过的理由/);
+  const reason = '已独立核对原始资料并确认验收条件。';
+  assert.equal(f.store.control('accept', task.id, reason, options).status, 'done');
+  assert.equal(f.store.control('accept', task.id, reason, options).status, 'done');
+  assert.equal(f.store.read().tasks[task.id].accepted.note, reason);
   assert.throws(() => f.store.control('focus', task.id, null, { expectedReview: latest }), /审核版本无效/);
 });
 
@@ -289,4 +291,20 @@ test("the review names precisely which final verification receipts are missing",
   const result = store.read().tasks[draft.id];
   assert.equal(result.status, "ready");
   assert.deepEqual(result.report.limitations, ["缺少本轮最后一次改动后按原命令成功执行的回执：" + checks[0]]);
+});
+
+test("a later failed check revokes success and is archived with its run", t => {
+  const { publish, store } = fixture(t);
+  const check = "node check.mjs", task = publish({mode:"write", checks:[check]});
+  const {run} = store.reserve();
+  store.progress(task.id, run.id, {check});
+  store.progress(task.id, run.id, {check, passed:false});
+  store.finish(task.id, run.id, {outcome:"ready"});
+  const result = store.read().tasks[task.id];
+  assert.equal(result.report.limitations.length, 1);
+  assert.deepEqual(result.evidence.map(e => [e.passed, Boolean(e.superseded)]), [[true,true],[false,false]]);
+  store.control("resume", task.id);
+  const next = store.reserve();
+  assert.equal(next.reportHistory.at(-1).runId, run.id);
+  assert.equal(next.evidence.findLast(item => item.runId === run.id).passed, false);
 });

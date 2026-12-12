@@ -1,4 +1,4 @@
-import { projectLabels, reviewRows, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { projectLabels, reviewRows, needsReviewReason, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -1157,11 +1157,13 @@ function actionEditor(task) {
     if (reasonGroup) reasonGroup.hidden = record.decision !== "changes";
     for (const input of choiceInputs) input.checked = input.value === record.decision;
     for (let index = 0; index < reasonInputs.length; index++) reasonInputs[index].checked = record.reasons.includes(reviewReasons[index][0]);
-    const incomplete = kind === "accept" ? !record.decision || (record.decision === "changes" && !record.reasons.length && !record.value.trim()) : kind === "priority" ? !record.value.trim() || !Number.isInteger(Number(record.value)) || Number(record.value) < -10 || Number(record.value) > 10 : !record.value.trim();
+    const exception = kind === "accept" && record.decision === "approve" && current && needsReviewReason(current);
+    const incomplete = kind === "accept" ? !record.decision || (exception && !record.value.trim()) || (record.decision === "changes" && !record.reasons.length && !record.value.trim()) : kind === "priority" ? !record.value.trim() || !Number.isInteger(Number(record.value)) || Number(record.value) < -10 || Number(record.value) > 10 : !record.value.trim();
     const later = kind === "accept" && record.decision === "later";
     submit.disabled = record.uncertain ? Boolean(record.pending || state.connection !== "online") : Boolean(record.pending || (!later && block) || incomplete);
     submit.textContent = record.pending ? "正在提交…" : record.uncertain ? "核对提交结果" : kind === "accept" ? ({ approve: "确认通过并结项", changes: "保存修改要求", later: "稍后审核" }[record.decision] || "提交审核结论") : kind === "priority" ? "保存优先级" : "保存补充";
-    let nextStatus = (record.uncertain ? "提交结果尚未确认，选择与备注暂时锁定。请先核对本次操作结果。" + (record.storageError ? "" : " 关闭页面也会保留本次操作编号。") : block) || record.storageError || (kind === "accept" ? !record.decision ? "选择一个结论后即可继续，无需填写备注。" : record.decision === "changes" ? (incomplete ? "请选择需要修改的地方，或填写具体备注。" : "保存后不会自动继续执行。你可以在确认要求后点击“继续执行任务”。") : record.decision === "later" ? "只收起审核区域，不改变任务状态。" : "点击确认后，任务将结项。" : "输入会保留在此浏览器，切换任务或刷新后可以继续。");
+    let nextStatus = (record.uncertain ? "提交结果尚未确认，选择与备注暂时锁定。请先核对本次操作结果。" + (record.storageError ? "" : " 关闭页面也会保留本次操作编号。") : block) || record.storageError || (kind === "accept" ? !record.decision ? "请选择审核结论。" : record.decision === "changes" ? (incomplete ? "请选择需要修改的地方，或填写具体备注。" : "保存后不会自动继续执行。你可以在确认要求后点击“继续执行任务”。") : record.decision === "later" ? "只收起审核区域，不改变任务状态。" : "点击确认后，任务将结项。" : "输入会保留在此浏览器，切换任务或刷新后可以继续。");
+    if (exception && !block && !record.uncertain) nextStatus = "验收依据不完整。如决定结项，请在备注中填写理由。";
     if (record.storageError && !nextStatus.includes(record.storageError)) nextStatus += " " + record.storageError;
     updateText(status, nextStatus);
     updateText(error, record.error); error.hidden = !record.error;
@@ -1257,7 +1259,18 @@ function resultView(task) {
   if (task.status === "ready" || task.status === "done") {
     const ledger = el("div","review-ledger");
     const matched = checks.filter(row => row.criterion && row.matches.length === 1).length;
-    for (const [label,value] of [["交付文件", String(report?.artifacts?.filter(p => typeof p === "string").length || 0) + " 份"],["执行器自报验收", matched + " / " + (task.acceptance?.length || 0) + " 项有明确回报"],["人工审核", task.status === "done" ? "已结项" : "尚未确认"]]) {
+    const states = report?.artifactStates || [], receipts = task.evidence || [];
+    const missing = states.filter(state => state === "missing").length;
+    const retained = states.filter(state => state === "saved").length + " / " + (report?.artifacts || []).length + " 已留存";
+    const pending = receipts.filter(item => item.pending).length;
+    const passed = receipts.filter(item => item.passed !== false).length;
+    const checksSummary = passed + " 通过，" + (receipts.length - pending - passed) + " 未通过";
+    for (const [label,value] of [
+      ["交付文件", retained + (missing ? "，" + missing + " 缺失" : "")],
+      ["本轮实际检查", checksSummary + (pending ? "，" + pending + " 无结束回执" : "")],
+      ["执行器自报验收", matched + " / " + (task.acceptance?.length || 0) + " 项有明确回报"],
+      ["人工审核", task.status === "done" ? "已结项" : "尚未确认"],
+    ]) {
       const entry = el("div","review-ledger-entry"); entry.append(el("span","",label),el("strong","",value)); ledger.append(entry);
     }
     root.append(ledger);
@@ -1341,7 +1354,7 @@ function resultView(task) {
     evidence.append(el("h4", "", "本轮技能读取记录"), plainList(reads), el("p", "muted small", "每项展示最近一次成功读取；读取说明不代表技能步骤已落实。"));
   }
   else if (task.run && task.selectedSkills?.length) evidence.append(el("p", "muted small", "本轮尚无技能读取记录。"));
-  if (task.evidence?.length) { const list = el("ul", "evidence"); for (const item of task.evidence) { const li = el("li"); li.append(el("code", "", item.command || item.summary || "检查记录"), el("time", "", date(item.at))); list.append(li); } evidence.append(el("h4", "", "检查记录"), list); }
+  if (task.evidence?.length) { const list = el("ul", "evidence"); for (const item of task.evidence) { const li = el("li"); li.append(el("span", "", item.pending ? "无结束回执 " : item.passed === false ? "未通过 " : "通过 "), el("code", "", item.command || item.summary || "检查记录"), el("time", "", date(item.at))); list.append(li); } evidence.append(el("h4", "", "检查记录"), list); }
   if (task.status === "queued" || canResume.has(task.status)) {
     const priority = button("text-button", "调整优先级", () => openAction(task, "priority")); priority.dataset.taskAction = "priority"; evidence.append(priority);
   }
@@ -1350,6 +1363,7 @@ function resultView(task) {
     evidence.append(el("h4", "", "历史运行"));
     for (const item of task.reports || task.reportHistory) {
       const previous = disclosure(date(item.at) || "历史报告", markdown(item.summary), markdown(item.next));
+      if (item.evidence?.length) previous.append(plainList(item.evidence.map(check => (check.passed === false ? "未通过 · " : "通过 · ") + check.command)));
       item.artifacts?.forEach((path,index) => {
         if (item.artifactStates?.[index] === "saved") previous.append(artifactLink(task,path,index,item));
       });

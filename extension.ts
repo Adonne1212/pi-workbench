@@ -41,7 +41,7 @@ function detail(task: any) {
     ...overview(task), sources: (task.sources ?? []).map(sourceLabel), objective: task.objective, acceptance: task.acceptance,
     revision: task.revision ?? 1, steps: task.steps ?? [], constraints: task.constraints ?? [],
     deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [], selectedSkills: task.selectedSkills ?? [],
-    evidence: task.evidence.filter(item => !item.superseded).slice(-12),
+    evidence: task.evidence.filter(item => !item.superseded && item.runId === task.run?.id),
     report: task.report, notes: task.notes.slice(-8),
   };
 }
@@ -199,7 +199,7 @@ export default function workbench(pi: ExtensionAPI) {
           data.activity && clean(data.activity),
           data.report?.summary && clean(data.report.summary),
           data.next && "下一步 · " + clean(data.next),
-          ...data.evidence.map(item => "已验证 · " + clean(item.command) + " · " + new Date(item.at).toLocaleString()),
+          ...data.evidence.map(item => (item.passed === false ? "未通过 · " : "已验证 · ") + clean(item.command) + " · " + new Date(item.at).toLocaleString()),
           ...(data.report?.artifacts ?? []).map((item: string) => "产物 · " + clean(item)),
         ].filter(Boolean);
         ctx.ui.notify(lines.join("\n"), "info");

@@ -104,7 +104,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {} }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { projectLabels, reviewRows, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { projectLabels, reviewRows, needsReviewReason, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -919,7 +919,7 @@ test('return-to-edits is reachable and opening or closing an edit does not annou
 });
 
 const readyReview = async f => {
-  f.task.status = 'ready'; f.task.report = { at: 11, summary: '本轮报告', artifacts: ['result.md'], notesDelivered: 0 };
+  f.task.status = 'ready'; f.task.report = { at: 11, summary: '本轮报告', artifacts: ['result.md'], artifactStates: ['saved'], reportedChecks: [{id:'AC-01',status:'PASS'}], notesDelivered: 0 };
   f.task.reviewToken = 'a'.repeat(64);
   await f.settle(); await f.get('task-tab').click();
   await f.get('detail-body').querySelectorAll('button').find(node => node.textContent === '审核结果').click();
@@ -1392,4 +1392,15 @@ test("an unresolved delivery requires an explicit decision before starting a fre
   assert.equal(f.requests.some(r=>r.url==="/api/chat"),false);
   await f.get("composer").fire("submit");
   assert.notEqual(f.requests.find(r=>r.url==="/api/chat").body.clientMessageId,"lost-response");
+});
+
+test("approving incomplete evidence requires a retained explanation", async () => {
+  const f = fixture(); await readyReview(f);
+  f.task.report.artifactStates = ["missing"]; f.task.report.reportedChecks = [];
+  await f.poll(); await chooseReview(f,"approve");
+  const form = f.get("detail-body").querySelector(".detail-form"), note = f.get("action-value");
+  assert.equal(form.querySelector(".primary").disabled,true);
+  assert.match(form.textContent,/验收依据不完整/);
+  note.value = "已线下核对原件"; await note.fire("input"); await form.fire("submit");
+  assert.match(f.requests.find(item=>item.body?.action === "accept").body.value,/已线下核对原件/);
 });

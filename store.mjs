@@ -1,4 +1,4 @@
-import { compareExecutionOrder } from "./web/task-rules.js";
+import { compareExecutionOrder, needsReviewReason } from "./web/task-rules.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -378,6 +378,8 @@ export class TaskStore {
             throw new Error("还有补充指令未进入本次执行，请继续处理后再验收。");
           }
           if (task.run?.stopUnconfirmed) throw new Error("工具进程尚未确认停止，不能验收。");
+          if (needsReviewReason(task) && value?.trim?.() === "人工审核：通过并结项。")
+            throw new Error("验收依据不完整，请记录仍然通过的理由。");
           task.accepted = { at: Date.now(), note: text(value, "Acceptance decision", 2000) };
           if (task.report) task.report.reviewStatus = "accepted";
           task.status = "done";
@@ -455,7 +457,7 @@ export class TaskStore {
     });
   }
 
-  progress(id, runId, { activity, check, invalidate = false }) {
+  progress(id, runId, { activity, check, passed = true, callId, starting = false, invalidate = false }) {
     return this.withRun(id, runId, task => {
       if (activity && !task.run.stopRequested) task.activity = activity;
       if (invalidate) {
@@ -463,9 +465,18 @@ export class TaskStore {
           if (item.runId === runId) item.superseded = true;
         }
       }
-      if (task.checks.includes(check) && !task.evidence.some(item =>
-        item.runId === runId && item.command === check && !item.superseded)) {
-        task.evidence.push({ runId, command: check, at: Date.now() });
+      if (task.checks.includes(check)) {
+        const attempt = !starting && callId && task.evidence.findLast(item =>
+          item.runId === runId && item.command === check && item.callId === callId && item.pending);
+        if (attempt) {
+          Object.assign(attempt, { pending: false, passed, at: Date.now() });
+        } else {
+          for (const item of task.evidence) {
+            if (item.runId === runId && item.command === check) item.superseded = true;
+          }
+          task.evidence.push({ runId, command: check, passed: !starting && passed, at: Date.now(),
+            ...(starting && { callId, pending: true, startedAt: Date.now() }) });
+        }
       }
     });
   }
@@ -473,7 +484,7 @@ export class TaskStore {
   finish(id, runId, report) {
     return this.withRun(id, runId, task => {
       const missingChecks = task.checks.filter(command => !task.evidence.some(item =>
-        item.runId === runId && item.command === command && !item.superseded));
+        item.runId === runId && item.command === command && item.passed !== false && !item.superseded));
       const verified = task.checks.length > 0 && missingChecks.length === 0;
       const delivered = report.notesDelivered ?? task.run.notesAtStart ?? 0;
       const pendingNotes = delivered < task.notes.length;

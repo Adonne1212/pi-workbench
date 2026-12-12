@@ -5,6 +5,16 @@ export function compareExecutionOrder(a, b) {
     || (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id);
 }
 
+export function needsReviewReason(task) {
+  const report = task.report;
+  if (!report) return false;
+  return reviewRows(task.acceptance || [], report.reportedChecks || []).some(row => row.status !== "PASS")
+    || (report.artifacts || []).some((_, index) => !["saved", "directory", "external"].includes(report.artifactStates?.[index]))
+    || (task.checks || []).some(command => !(task.evidence || []).some(item =>
+      !item.superseded && item.runId === task.run?.id && item.command === command && item.passed !== false))
+    || Boolean(report.limitations?.length);
+}
+
 export function criterionId(index) { return "AC-" + String(index + 1).padStart(2, "0"); }
 
 export function reviewRows(criteria, claims) {

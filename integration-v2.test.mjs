@@ -244,3 +244,34 @@ test("stop recheck trusts the server boot witness and cannot release a different
     assert.equal(f.store.reserve(),undefined);
   } finally { await f.close(); }
 });
+
+test("editing the goal preserves the registered commit until an explicit workspace decision", async () => {
+  const f = await setup();
+  try {
+    const { git, prepareWorkspace, inspectWorkspace } = await import("./workspace.mjs");
+    const run = (...args) => git(f.directory, ...args);
+    run("init","-q","-b","base");
+    const commit = () => run("-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-qm","test");
+    commit();
+    const spec = {...fields(f.directory), mode:"write"};
+    const draft = await (await f.post("/api/drafts/create", spec)).json();
+    const registered = inspectWorkspace(f.directory, "write");
+    commit();
+    assert.throws(() => prepareWorkspace(registered,{pinCommit:true}), {code:"WORKSPACE_CHANGED"});
+    run("switch","-qc","newbranch");
+    const patch = {...spec, objective:"更新目标"};
+    const updated = await (await f.post("/api/drafts/update",{id:draft.id,expectedRevision:1,patch})).json();
+    assert.equal(updated.workspace.branch, "base");
+    const request = {id:draft.id,expectedRevision:2};
+    const conflict = await f.post("/api/drafts/publish",request);
+    assert.equal(conflict.status,409);
+    const {binding} = await conflict.json();
+    commit();
+    assert.equal((await f.post("/api/drafts/rebind",{...request,binding})).status,409);
+    const fresh = await (await f.post("/api/drafts/publish",request)).json();
+    const rebound = await (await f.post("/api/drafts/rebind",{...request,binding:fresh.binding})).json();
+    assert.equal(rebound.workspace.branch,"newbranch");
+    assert.equal(rebound.status,"draft");
+    assert.equal((await f.post("/api/drafts/publish",{id:draft.id,expectedRevision:rebound.revision})).status,200);
+  } finally { await f.close(); }
+});

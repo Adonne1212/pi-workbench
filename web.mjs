@@ -250,7 +250,7 @@ export function publicTask(task) {
   return {
     id: task.id, title: task.title, objective: task.objective, status: task.status, priority: task.priority,
     branchBlocked: isBranchBlock(task), hidden: isTaskHidden(task), visibilityVersion: visibilityVersion(task),
-    workspace: { cwd: task.workspace.cwd, projectRoot: task.workspace.root || task.workspace.cwd, projectName: basename(task.workspace.root || task.workspace.cwd), branch: task.workspace.branch, isolated: Boolean(task.workspace.isolated) },
+    workspace: { cwd: task.workspace.cwd, projectRoot: task.workspace.root || task.workspace.cwd, projectName: basename(task.workspace.root || task.workspace.cwd), branch: task.workspace.branch, commit: task.workspace.commit, dirty: task.workspace.dirty, isolated: Boolean(task.workspace.isolated) },
     mode: task.mode, activity: task.activity, acceptance: task.acceptance, checks: task.checks,
     revision: task.revision ?? 1, workflowVersion: task.workflowVersion ?? 1,
     steps: task.steps ?? [], constraints: task.constraints ?? [], deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [],
@@ -273,7 +273,7 @@ function draftInput(patch, runtime, previous) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("草稿内容无效。");
   if (Object.keys(patch).some(key => !draftKeys.has(key))) throw new Error("草稿含有不支持的字段，请刷新页面后重试。");
   const input = { ...patch };
-  if (!previous || Object.hasOwn(patch, "directory") || Object.hasOwn(patch, "mode")) {
+  if (!previous || (patch.directory !== undefined && patch.directory !== previous.workspace.cwd) || (patch.mode !== undefined && patch.mode !== previous.mode)) {
     input.mode = patch.mode ?? previous?.mode ?? "read";
     if (!["read", "write"].includes(input.mode)) throw new Error("请选择只读或可写权限。");
     input.workspace = inspectWorkspace(patch.directory ?? previous?.workspace.cwd ?? process.cwd(), input.mode);
@@ -394,7 +394,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
           if (!["focus", "resume", "pause", "priority", "note", "accept"].includes(body.action) || typeof body.id !== "string") throw new HttpError(400, "请选择有效的任务操作。");
           try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedReview: body.expectedReview, clientActionId: body.clientActionId }))); }
           catch (error) { throw new HttpError(409, error.message); }
-        } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/publish"].includes(url.pathname)) {
+        } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/rebind", "/api/drafts/publish"].includes(url.pathname)) {
           try {
             let task;
             if (url.pathname.endsWith("/create")) task = store.createDraft(draftInput(body, runtime));
@@ -403,11 +403,20 @@ export async function openWebWorkbench(runtime, port = 4173) {
               const previous = store.read().tasks[body.id];
               if (!previous) throw new Error("草稿不存在。");
               if (url.pathname.endsWith("/update")) task = store.updateDraft(body.id, body.expectedRevision, draftInput(body.patch, runtime, previous));
-              else {
+              else if (url.pathname.endsWith("/rebind")) {
+                const current = inspectWorkspace(previous.workspace.cwd, previous.mode);
+                if (!body.binding || ["project", "branch", "commit", "dirty"].some(key => current[key] !== body.binding[key]))
+                  throw new Error("工作位置再次变化，请重新核对。");
+                task = store.updateDraft(body.id, body.expectedRevision, { workspace: current });
+              } else {
                 if (previous.status === "draft") {
                   verifySelectedSkills(previous.selectedSkills, runtime);
                   const current = inspectWorkspace(previous.workspace.cwd, previous.mode);
-                  if (["project", "branch", "commit"].some(key => current[key] !== previous.workspace[key])) throw new Error("项目分支或版本已变化，请保存一次当前草稿后再发布。");
+                  if (["project", "branch", "commit"].some(key => current[key] !== previous.workspace[key]) ||
+                      (previous.mode === "write" && previous.workspace.dirty !== current.dirty)) {
+                    json(409, { error: "项目分支、版本或工作区状态已变化。", code: "BINDING_CHANGED", binding: current });
+                    return;
+                  }
                 }
                 task = store.publishDraft(body.id, body.expectedRevision, { source: "web" });
               }

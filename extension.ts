@@ -298,7 +298,7 @@ export default function workbench(pi: ExtensionAPI) {
       for (const key of ["title", "objective", "acceptance", "checks", "steps", "constraints", "deliverables", "unresolved"] as const) {
         if (params[key] !== undefined) input[key] = params[key];
       }
-      if (params.directory !== undefined || params.access !== undefined) {
+      if ((params.directory !== undefined && params.directory !== previous.workspace.cwd) || (params.access !== undefined && params.access !== previous.mode)) {
         input.mode = params.access ?? previous.mode;
         input.workspace = inspectWorkspace(params.directory ?? previous.workspace.cwd, input.mode);
       }

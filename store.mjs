@@ -88,7 +88,7 @@ function savedWorkspace(value) {
   }
   if (value.branch !== null && typeof value.branch !== "string") throw new Error("项目分支信息无效。");
   if (value.commit !== null && typeof value.commit !== "string") throw new Error("项目版本信息无效。");
-  return { ...result, branch: value.branch, commit: value.commit, isolated: false };
+  return { ...result, branch: value.branch, commit: value.commit, ...(typeof value.dirty === "boolean" && { dirty: value.dirty }), isolated: false };
 }
 
 function draftFields(input) {
@@ -340,7 +340,7 @@ export class TaskStore {
             let actual;
             try { actual = inspectWorkspace(task.workspace.cwd,task.mode); } catch {}
             if (!actual || actual.project !== task.workspace.project || actual.branch !== task.workspace.branch ||
-              (actual.branch === "HEAD (detached)" && actual.commit !== task.workspace.commit))
+              ((task.mode === "write" || actual.branch === "HEAD (detached)") && actual.commit !== task.workspace.commit))
               throw new Error("请从任务详情核对并选择续做位置。");
           }
           if (resumable.has(task.status)) {

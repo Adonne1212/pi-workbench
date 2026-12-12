@@ -189,7 +189,7 @@ async function post(path, data) {
   try { response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }); }
   catch { throw new Error("连接中断，操作结果尚未确认。当前输入已保留。"); }
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) { const error = new Error(result.error || "操作未完成，请查看当前状态。"); error.status = response.status; error.code = result.code; throw error; }
+  if (!response.ok) { const error = new Error(result.error || "操作未完成，请查看当前状态。"); error.status = response.status; error.code = result.code; error.binding = result.binding; throw error; }
   return result;
 }
 function replaceTask(task) {
@@ -908,10 +908,21 @@ function appendSources(parent, task, { selected, change } = {}) {
   if (group.children.length) parent.append(section("论文依据", group));
 }
 
+function bindingLabel(workspace, mode) {
+  if (!workspace) return "尚未登记";
+  const details = [workspace.cwd, mode === "write" ? "可写" : "只读", workspace.branch, workspace.commit?.slice(0, 12)];
+  if (mode === "write") details.push(workspace.dirty == null ? "改动状态待核对" : workspace.dirty ? "有未提交改动" : "工作区干净");
+  return details.filter(Boolean).join(" · ");
+}
+function bindingSummary(record) {
+  const task = state.tasks.find(item => item.id === record.id);
+  return el("p", "brief-path", "登记位置 · " + bindingLabel(task?.workspace, task?.mode));
+}
+
 function buildDraft(record) {
   const root = el("div", "task-content draft-content"), top = el("div", "task-heading");
   top.append(statusPill({ status: "draft" }), el("h2", "", record.id === "NEW" ? "写一份任务草稿" : "确认本次任务"));
-  const caption = el("p", "muted small"); root.append(top, caption);
+  const caption = el("p", "muted small"); root.append(top, caption, bindingSummary(record));
   const form = el("form", "draft-form"), fields = el("fieldset", "draft-fields"); form.dataset.editorId = record.id;
   const bind = (key, title, options) => {
     const field = formField("draft-" + key, title, record.fields[key], options);
@@ -986,7 +997,7 @@ function editableBriefSection(record, key, title, ...content) {
 function draftBrief(record) {
   const root = el("div", "task-content task-brief"), spec = draftPayload(record.fields), top = el("div", "task-heading");
   top.append(statusPill({ status: "draft" }), el("h2", "", spec.title || "待讨论的工作")); root.append(top);
-  const intro = el("p", "brief-caption", "任务简报 · " + (record.dirty ? "含本机未保存的修改" : "讨论确认后由你发布")); root.append(intro);
+  const intro = el("p", "brief-caption", "任务简报 · " + (record.dirty ? "含本机未保存的修改" : "讨论确认后由你发布")); root.append(intro, bindingSummary(record));
   const requirements = el("div", "draft-readiness brief-readiness"); requirements.setAttribute("aria-label", "发布前检查"); root.append(requirements);
   root.append(editableBriefSection(record,"objective","要完成什么", markdown(spec.objective || "目标尚待讨论")));
   appendSources(root, state.tasks.find(task => task.id === record.id), { selected: record.fields.sourceIds });
@@ -1018,6 +1029,7 @@ async function saveDraft(record, publish) {
   draftSaving = true; refreshDraftReadiness(); let saved = false;
   try {
     let task = state.tasks.find(item => item.id === record.id);
+    const newBinding = !task || record.fields.directory !== task.workspace.cwd || record.fields.mode !== task.mode;
     if (record.id === "NEW" || record.dirty || !publish) {
       const payload = draftPayload(record.fields);
       const response = record.id === "NEW" ? await post("/api/drafts/create", payload) : await post("/api/drafts/update", { id: record.id, expectedRevision: record.revision, patch: payload });
@@ -1027,13 +1039,24 @@ async function saveDraft(record, publish) {
       draftRecords.set(task.id, record); persistDraft(record); newDraft = false; viewTaskId = task.id; state.focus = task.id;
     }
     if (!task) throw new Error("未找到当前草稿，请保留输入并刷新任务列表。");
+    if (publish && newBinding && saved && task.mode === "write" && !window.confirm("确认在以下位置发布可写任务？\n" + bindingLabel(task.workspace, task.mode))) return;
     if (publish) {
       const response = await post("/api/drafts/publish", { id: task.id, expectedRevision: task.revision });
       task = replaceTask(response.task || response); removeLocal("pi-workbench:draft:" + task.id); draftRecords.delete(task.id);
       showNotice("任务已发布，执行器将按本次规格处理。");
     } else showNotice("草稿已保存，尚未启动执行。");
     editingDraftId = null; draftUI = null; detailKey = ""; setView("task", task.id); ui["task-panel"].scrollTop = 0;
-  } catch (error) { showNotice((saved && publish ? "草稿已保存，但发布未完成：" : "") + error.message); }
+  } catch (error) {
+    if (error.code === "BINDING_CHANGED" && error.binding) {
+      const task = state.tasks.find(item => item.id === record.id);
+      if (task && window.confirm("登记位置与当前工作区不同。\n原登记：" + bindingLabel(task.workspace, task.mode) + "\n当前：" + bindingLabel(error.binding, task.mode) + "\n将当前工作位置登记到草稿？确认后仍需重新发布。")) {
+        try {
+          replaceTask(await post("/api/drafts/rebind", { id: task.id, expectedRevision: record.revision, binding: error.binding }));
+          draftRecords.delete(task.id); removeLocal("pi-workbench:draft:" + task.id); draftUI = null; detailKey = ""; renderTask();
+          showNotice("已更新登记位置，请核对后发布。");
+        } catch (rebindError) { showNotice(rebindError.message); }
+      }
+    } else showNotice((saved && publish ? "草稿已保存，但发布未完成：" : "") + error.message); }
   finally { draftSaving = false; refreshDraftReadiness(); render(); }
 }
 const reviewReasons = [

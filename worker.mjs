@@ -279,7 +279,7 @@ async function main() {
       return;
     }
     try {
-      const cwd = prepareWorkspace(task.workspace);
+      const cwd = prepareWorkspace(task.workspace, { pinCommit: task.mode === "write" && !task.resumeCheckpoint });
       store.finish(id, runId, await executePi(store, task, cwd));
     } catch (error) {
       store.finish(id, runId, { outcome: "blocked", summary: String(error.message).slice(0, 1000), blockReason: error.code === "WORKSPACE_CHANGED" ? "workspace_changed" : undefined,

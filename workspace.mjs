@@ -22,7 +22,8 @@ export function inspectWorkspace(directory, mode) {
   const project = realpathSync(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   const branch = git(cwd, "branch", "--show-current") || "HEAD (detached)";
   const commit = git(cwd, "rev-parse", "HEAD");
-  return { cwd, root, project, branch, commit, isolated: false };
+  return { cwd, root, project, branch, commit, isolated: false,
+    ...(mode === "write" && { dirty: Boolean(git(cwd, "--no-optional-locks", "status", "--porcelain=v1")) }) };
 }
 
 export function isBranchBlock(task) {
@@ -52,7 +53,7 @@ export function checkoutRoot(workspace) {
   return physicalPath(workspace.isolated ? workspace.worktreeRoot || workspace.cwd : workspace.root || workspace.cwd);
 }
 
-export function prepareWorkspace(workspace) {
+export function prepareWorkspace(workspace, { pinCommit = false } = {}) {
   const checkout = checkoutRoot(workspace);
   if (workspace.isolated && !existsSync(checkout)) {
     mkdirSync(dirname(checkout), { recursive: true });
@@ -64,7 +65,7 @@ export function prepareWorkspace(workspace) {
   if (current.project !== workspace.project || current.branch !== workspace.branch || (workspace.isolated && relative(physicalPath(current.root), physicalPath(checkout)) !== "")) {
     throw Object.assign(new Error("任务登记的位置或分支已经变化。"), {code:"WORKSPACE_CHANGED"});
   }
-  if (!workspace.isolated && workspace.branch === "HEAD (detached)" && current.commit !== workspace.commit) {
+  if (!workspace.isolated && (pinCommit || workspace.branch === "HEAD (detached)") && current.commit !== workspace.commit) {
     throw Object.assign(new Error("任务登记的位置或分支已经变化。"), {code:"WORKSPACE_CHANGED"});
   }
   return resolve(current.cwd);

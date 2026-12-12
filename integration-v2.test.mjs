@@ -275,3 +275,25 @@ test("editing the goal preserves the registered commit until an explicit workspa
     assert.equal((await f.post("/api/drafts/publish",{id:draft.id,expectedRevision:rebound.revision})).status,200);
   } finally { await f.close(); }
 });
+
+test("first dispatch detects a dirty transition and retries still require confirmation", async () => {
+  const f = await setup();
+  try {
+    const {git,prepareWorkspace} = await import("./workspace.mjs");
+    git(f.directory,"init","-q");
+    git(f.directory,"-c","user.name=Test","-c","user.email=t@example.invalid","commit","--allow-empty","-qm","base");
+    const draft = await (await f.post("/api/drafts/create",{...fields(f.directory), mode:"write"})).json();
+    await f.post("/api/drafts/publish",{id:draft.id,expectedRevision:1});
+    const task = f.store.reserve();
+    writeFileSync(join(f.directory,"user.txt"),"local");
+    assert.throws(()=>prepareWorkspace(task.workspace,{pinCommit:task.requireInitialCheck}),/登记时干净，执行前有未提交改动/);
+    f.store.finish(task.id,task.run.id,{outcome:"blocked",blockReason:"workspace_changed",summary:"工作区状态变化：登记时干净，执行前有未提交改动。"});
+    assert.throws(()=>f.store.control("resume",task.id),/续做位置/);
+    const state = await f.state(); assert.match(state.tasks[0].report.summary,/未提交改动/);
+    rmSync(join(f.directory,"user.txt")); f.store.control("resume",task.id);
+    const next = f.store.reserve(); assert.equal(next.requireInitialCheck,true);
+    prepareWorkspace(next.workspace,{pinCommit:next.requireInitialCheck});
+    f.store.processState(next.id,next.run.id,{launching:true});
+    assert.equal(f.store.read().tasks[next.id].requireInitialCheck,false);
+  } finally { await f.close(); }
+});

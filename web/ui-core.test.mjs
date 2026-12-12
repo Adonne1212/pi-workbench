@@ -103,3 +103,14 @@ test('blank lines preserve child lists and following prose belongs to the parent
   assert.match(list.children[0].textContent, /保留不确定性/);
   assert.equal(root.children[1].textContent, '外部段落');
 });
+
+test("required named files must match the retained run artifacts", async () => {
+  const {needsReviewReason,missingDeliverableFiles} = await import("./task-rules.js");
+  const task = {workspace:{cwd:"/work"},deliverables:["文字摘要","report.pdf","文件：材料/最终 报告.docx"],report:{artifacts:[],artifactStates:[]}};
+  assert.deepEqual(missingDeliverableFiles(task),["report.pdf","材料/最终 报告.docx"]);
+  assert.equal(needsReviewReason(task),true);
+  task.report = {artifacts:["report.pdf","/work/材料/最终 报告.docx"],artifactStates:["external","saved"]};
+  assert.deepEqual(missingDeliverableFiles(task),["report.pdf"]);
+  task.report.artifactStates[0]="saved"; assert.equal(needsReviewReason(task),false);
+  assert.equal(needsReviewReason({...task,deliverables:["在对话中给出摘要"],report:{artifacts:[]}}),false);
+});

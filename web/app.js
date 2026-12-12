@@ -1,4 +1,4 @@
-import { projectLabels, reviewRows, needsReviewReason, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -930,7 +930,7 @@ function buildDraft(record) {
   };
   fields.append(bind("title", "任务名称", { single: true, maxLength: 120, placeholder: "用一句话说明要做什么" }), bind("objective", "目标", { rows: 3, maxLength: 8000, placeholder: "希望得到什么结果，当前已决定哪些做法？" }));
   const pair = el("div", "form-grid");
-  pair.append(bind("deliverables", "交付内容", { rows: 3, placeholder: "每行一项，例如：修改后的 DOCX 文件" }), bind("acceptance", "验收条件", { rows: 3, placeholder: "每行一项，写出怎样确认结果正确" }));
+  pair.append(bind("deliverables", "交付内容", { rows: 3, placeholder: "每行一项。指定文件可写「文件：成果/报告.docx」" }), bind("acceptance", "验收条件", { rows: 3, placeholder: "每行一项，写出怎样确认结果正确" }));
   fields.append(pair, bind("steps", "执行步骤", { rows: 4, placeholder: "每行一步，按实际执行顺序填写" }));
   appendSources(fields, state.tasks.find(task => task.id === record.id), {
     selected: record.fields.sourceIds, change(id, checked) {
@@ -1037,9 +1037,14 @@ async function saveDraft(record, publish) {
       removeLocal("pi-workbench:draft:" + record.id); draftRecords.delete(record.id);
       record.id = task.id; record.revision = task.revision; record.fields = fieldsFromTask(task, state.directory); record.dirty = false;
       draftRecords.set(task.id, record); persistDraft(record); newDraft = false; viewTaskId = task.id; state.focus = task.id;
+      // The saved revision owns the binding shown on every exit, including cancellation.
+      editingDraftId = null; draftUI = null; detailKey = ""; setView("task", task.id);
     }
     if (!task) throw new Error("未找到当前草稿，请保留输入并刷新任务列表。");
-    if (publish && newBinding && saved && task.mode === "write" && !window.confirm("确认在以下位置发布可写任务？\n" + bindingLabel(task.workspace, task.mode))) return;
+    if (publish && newBinding && saved && task.mode === "write" && !window.confirm("确认在以下位置发布可写任务？\n" + bindingLabel(task.workspace, task.mode))) {
+      showNotice("草稿已按新位置保存，尚未发布。请在简报中核对登记位置。");
+      return;
+    }
     if (publish) {
       const response = await post("/api/drafts/publish", { id: task.id, expectedRevision: task.revision });
       task = replaceTask(response.task || response); removeLocal("pi-workbench:draft:" + task.id); draftRecords.delete(task.id);
@@ -1284,7 +1289,9 @@ function resultView(task) {
     const matched = checks.filter(row => row.criterion && row.matches.length === 1).length;
     const states = report?.artifactStates || [], receipts = task.evidence || [];
     const missing = states.filter(state => state === "missing").length;
-    const retained = states.filter(state => state === "saved").length + " / " + (report?.artifacts || []).length + " 已留存";
+    const outstanding = missingDeliverableFiles(task);
+    const retained = outstanding.length && !report?.artifacts?.length ? "未返回文件" :
+      states.filter(state => state === "saved").length + " / " + (report?.artifacts || []).length + " 已留存";
     const pending = receipts.filter(item => item.pending).length;
     const passed = receipts.filter(item => item.passed !== false).length;
     const checksSummary = passed + " 通过，" + (receipts.length - pending - passed) + " 未通过";
@@ -1297,6 +1304,7 @@ function resultView(task) {
       const entry = el("div","review-ledger-entry"); entry.append(el("span","",label),el("strong","",value)); ledger.append(entry);
     }
     root.append(ledger);
+    if (outstanding.length) root.append(section("简报要求但尚未留存的文件", plainList(outstanding)));
   }
   if (task.branchBlocked || (["ready","done"].includes(task.status) && report?.artifacts?.length)) root.append(handoffPanel(task));
   if (actionForm?.taskId === task.id) root.append(actionEditor(task));

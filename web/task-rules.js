@@ -5,10 +5,27 @@ export function compareExecutionOrder(a, b) {
     || (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id);
 }
 
+// A file can be declared as a path alone or explicitly as “文件：relative/path”.
+export function missingDeliverableFiles(task) {
+  const normalize = path => path.replaceAll("\\", "/").replace(/^\.\//, "");
+  const cwd = normalize(task.workspace?.cwd || "").replace(/\/$/, "");
+  const names = new Set();
+  for (const line of task.deliverables || []) {
+    const explicit = /^文件\s*[:：]\s*(.+)$/u.exec(line.trim());
+    const path = explicit?.[1] ?? line.trim();
+    if (explicit || /^(?:[^\s<>:"|?*]+[\\/])*[^\s<>:"|?*\\/]+\.[\p{L}\d]{1,12}$/u.test(path))
+      names.add(normalize(path));
+  }
+  const absolute = path => /^(?:\/|[A-Za-z]:\/)/.test(path) ? path : cwd + "/" + path;
+  const saved = new Set((task.report?.artifacts || []).flatMap((path, i) =>
+    task.report.artifactStates?.[i] === "saved" ? [absolute(normalize(path))] : []));
+  return [...names].filter(name => !saved.has(absolute(name)));
+}
+
 export function needsReviewReason(task) {
   const report = task.report;
   if (!report) return false;
-  return reviewRows(task.acceptance || [], report.reportedChecks || []).some(row => row.status !== "PASS")
+  return missingDeliverableFiles(task).length > 0 || reviewRows(task.acceptance || [], report.reportedChecks || []).some(row => row.status !== "PASS")
     || (report.artifacts || []).some((_, index) => !["saved", "directory", "external"].includes(report.artifactStates?.[index]))
     || (task.checks || []).some(command => !(task.evidence || []).some(item =>
       !item.superseded && item.runId === task.run?.id && item.command === command && item.passed !== false))

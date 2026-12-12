@@ -340,6 +340,7 @@ export class TaskStore {
             let actual;
             try { actual = inspectWorkspace(task.workspace.cwd,task.mode); } catch {}
             if (!actual || actual.project !== task.workspace.project || actual.branch !== task.workspace.branch ||
+              (task.requireInitialCheck && !task.workspace.isolated && typeof task.workspace.dirty === "boolean" && actual.dirty !== task.workspace.dirty) ||
               ((task.mode === "write" || actual.branch === "HEAD (detached)") && actual.commit !== task.workspace.commit))
               throw new Error("请从任务详情核对并选择续做位置。");
           }
@@ -406,6 +407,7 @@ export class TaskStore {
       // Pre-upgrade queues can contain overlapping writers which have never been dispatched.
       if (!task.run && task.mode === "write" && !task.workspace.isolated) isolateWriter(state, task, this.directory);
       const now = Date.now();
+      task.requireInitialCheck ??= !task.run || task.report?.blockReason === "workspace_changed";
       if (task.report) {
         task.reportHistory ??= [];
         task.reportHistory.push({ ...task.report, runId: task.report.runId ?? task.run?.id ?? null,
@@ -445,7 +447,7 @@ export class TaskStore {
 
   processState(id, runId, values) {
     return this.withRun(id, runId, task => {
-      if (values.launching) { task.run.launching = true; task.run.host = values.host; }
+      if (values.launching) { task.requireInitialCheck = false; task.run.launching = true; task.run.host = values.host; }
       if (values.jobAttached) task.run.jobAttached = true;
       if (Number.isInteger(values.piPid) && values.piPid > 0) task.run.piPid = values.piPid;
       if (Array.isArray(values.skillsLoaded)) task.run.skillsLoaded = values.skillsLoaded.map(({ id, path, hash, name, selectedHash, read, at }) =>

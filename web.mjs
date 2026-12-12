@@ -241,7 +241,7 @@ async function jsonBody(req) {
 
 export function publicTask(task) {
   let report = task.status === "running" ? null : task.report;
-  if (report && isBranchBlock(task)) report = { ...report, summary: "任务登记的位置或分支已变化。", next: "查看原分支、当前分支及上次成果，选择续做位置。" };
+  if (report && isBranchBlock(task)) report = { ...report, summary: report.summary?.startsWith("工作区状态变化：") ? report.summary : "任务登记的位置或分支已变化。", next: "查看原分支、当前分支及上次成果，选择续做位置。" };
     if (report?.summary && /```(?:json)?[ \t]*\r?\n/.test(report.summary)) {
     const parsed = workerReport(report.summary);
     if (parsed.summary !== report.summary && !parsed.limitations.includes("执行器未提供可解析的结构化回报，尚未验收。")) {

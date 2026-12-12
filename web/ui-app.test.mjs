@@ -46,7 +46,7 @@ class Element {
   setSelectionRange(start, end, direction = "none") { this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction; this.selectionRestores = (this.selectionRestores || 0) + 1; }
   requestSubmit() { return this.fire('submit'); }
 }
-function fixture({ selectedSkills = [], storage = new Map(), storageFailures = new Set() } = {}) {
+function fixture({ selectedSkills = [], storage = new Map(), storageFailures = new Set(), confirmPublish = () => true } = {}) {
   const document = { ids: new Map(), events: new Map(), activeElement: null, createElement(tag) { return new Element(this, tag); }, getElementById(id) { return this.ids.get(id) || null; }, addEventListener: Element.prototype.addEventListener, fire: Element.prototype.fire };
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   document.body = document.createElement('body');
@@ -95,7 +95,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       if (body.action !== 'focus' && holdControl) return new Promise(resolve => { releaseControl = () => { holdControl = false; resolve(commit()); }; });
       return commit();
     }
-    if (url === '/api/drafts/update') { const target = state.tasks.find(item => item.id === body.id); if (body.expectedRevision !== target.revision) return json(409, { error: '版本已改变' }); Object.assign(target, body.patch); target.revision++; return json(200, target); }
+    if (url === '/api/drafts/update') { const target = state.tasks.find(item => item.id === body.id); if (body.expectedRevision !== target.revision) return json(409, { error: '版本已改变' }); Object.assign(target, body.patch); if (body.patch.directory) target.workspace = {...target.workspace, cwd:body.patch.directory}; target.revision++; return json(200, target); }
     if (url === '/api/drafts/publish') { const target = state.tasks.find(item => item.id === body.id); assert.equal(body.expectedRevision, target.revision); target.status = 'queued'; return json(200, target); }
     if (url === '/api/voice/start') { state.voice = { available: true, state: 'starting', recordingId: 'record-one' }; return json(200, state.voice); }
     if (url === '/api/voice/stop') { if (stopError) { state.voice.state = 'error'; return json(504, { error: '转写超时，已停止录音', code: stopError }); } return new Promise(resolve => { stopResolve = data => { state.voice.state = 'idle'; resolve(json(200, { recordingId: body.recordingId, text: data })); }; }); }
@@ -103,8 +103,8 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
     throw new Error('Unexpected route: ' + url);
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
-  const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {} }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { projectLabels, reviewRows, needsReviewReason, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {}, confirm: confirmPublish }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -1403,4 +1403,16 @@ test("approving incomplete evidence requires a retained explanation", async () =
   assert.match(form.textContent,/验收依据不完整/);
   note.value = "已线下核对原件"; await note.fire("input"); await form.fire("submit");
   assert.match(f.requests.find(item=>item.body?.action === "accept").body.value,/已线下核对原件/);
+});
+
+test('cancelling publication shows the saved binding through polling and the next publish', async () => {
+  const prompts = [], f = fixture({confirmPublish:text=>{ prompts.push(text); return false; }});
+  f.task.mode = 'write'; await f.settle(); await f.get('task-tab').click(); await editDraft(f);
+  const directory = f.get('draft-directory'); directory.value = '/project-B'; await directory.fire('input');
+  const click = async label => { await f.get('detail-body').querySelectorAll('button').find(n=>n.textContent === label).click(); await f.settle(); };
+  await click('保存并发布'); await f.poll();
+  assert.match(prompts[0], /project-B/);
+  assert.equal(f.requests.filter(r=>r.url === '/api/drafts/publish').length, 0);
+  assert.match(f.get('detail-body').textContent, /登记位置 · \/project-B/);
+  await click('发布任务'); assert.equal(f.task.workspace.cwd, '/project-B'); assert.equal(f.task.status,'queued');
 });

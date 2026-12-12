@@ -68,5 +68,9 @@ export function prepareWorkspace(workspace, { pinCommit = false } = {}) {
   if (!workspace.isolated && (pinCommit || workspace.branch === "HEAD (detached)") && current.commit !== workspace.commit) {
     throw Object.assign(new Error("任务登记的位置或分支已经变化。"), {code:"WORKSPACE_CHANGED"});
   }
+  if (pinCommit && !workspace.isolated && typeof workspace.dirty === "boolean" && current.dirty !== workspace.dirty) {
+    const label = dirty => dirty ? "有未提交改动" : "干净";
+    throw Object.assign(new Error("工作区状态变化：登记时" + label(workspace.dirty) + "，执行前" + label(current.dirty) + "。"), {code:"WORKSPACE_CHANGED"});
+  }
   return resolve(current.cwd);
 }

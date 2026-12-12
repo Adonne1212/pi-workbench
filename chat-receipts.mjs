@@ -7,10 +7,26 @@ export class ChatReceipts {
     this.db = db;
     db.exec(`CREATE TABLE IF NOT EXISTS chat_requests (
       id TEXT PRIMARY KEY, body TEXT NOT NULL, expected TEXT NOT NULL, focus TEXT,
-      session TEXT, start_offset INTEGER, end_offset INTEGER, message_id TEXT, state TEXT NOT NULL);
+      session TEXT, start_offset INTEGER, end_offset INTEGER, message_id TEXT, state TEXT NOT NULL, project TEXT);
       CREATE TABLE IF NOT EXISTS shortcut_replies (id TEXT PRIMARY KEY, text TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS chat_requests_message ON chat_requests(message_id)`);
-    this.owners = db.prepare("SELECT focus,session FROM chat_requests WHERE message_id=? AND body=?");
+    const hasTasks = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='state'").get();
+    const projectQuery = "SELECT json_extract(task.value,'$.workspace.project') FROM state,json_each(state.body,'$.tasks') AS task WHERE task.key=";
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("PRAGMA table_info(chat_requests)").all().some(column => column.name === "project")) {
+        db.exec("ALTER TABLE chat_requests ADD COLUMN project TEXT");
+        // Revision one in the draft workflow cannot have been rebound. Later revisions lack historical provenance.
+        if (hasTasks) db.exec("UPDATE chat_requests SET project=(" + projectQuery +
+          "chat_requests.focus AND json_extract(task.value,'$.workflowVersion')=2 AND json_extract(task.value,'$.revision')=1)");
+      }
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    this.hasTasks = Boolean(hasTasks);
+    const project = hasTasks ? "(" + projectQuery + "?)" : "NULL";
+    this.insert = db.prepare("INSERT INTO chat_requests(id,body,expected,focus,session,start_offset,state,project) " +
+      "VALUES(?,?,?,?,?,?,'pending'," + project + ")");
+    this.owners = db.prepare("SELECT focus,session,project FROM chat_requests WHERE message_id=? AND body=?");
   }
 
   get(id) { return this.db.prepare("SELECT * FROM chat_requests WHERE id=?").get(id); }
@@ -20,8 +36,8 @@ export class ChatReceipts {
     // The next request ends the previous request's evidence window, even when both have identical text.
     this.db.prepare("UPDATE chat_requests SET end_offset=? WHERE session=? AND end_offset IS NULL AND message_id IS NULL AND state IN ('sent','pending')")
       .run(start, session ?? null);
-    this.db.prepare("INSERT INTO chat_requests(id,body,expected,focus,session,start_offset,state) VALUES(?,?,?,?,?,?,'pending')")
-      .run(id, body, JSON.stringify([expectedFocus !== undefined, expectedFocus]), focus, session ?? null, start);
+    this.insert.run(id, body, JSON.stringify([expectedFocus !== undefined, expectedFocus]), focus, session ?? null, start,
+      ...(this.hasTasks ? [focus] : []));
   }
 
   async recover(session) {
@@ -67,11 +83,14 @@ export class ChatReceipts {
 
   rejected(id) { this.db.prepare("DELETE FROM chat_requests WHERE id=? AND state='pending'").run(id); }
 
-  focusOf(message, session) {
+  focusOf(message, session) { return this.owner(message, session, "focus"); }
+  projectOf(message, session) { return this.owner(message, session, "project"); }
+
+  owner(message, session, field) {
     const rows = this.owners.all(message.id, message.text);
     const local = rows.filter(row => row.session === session);
     // Forked sessions retain prefix messages. Ambiguous and pre-upgrade messages belong to global discussion.
-    const owners = new Set((local.length ? local : rows).map(row => row.focus));
+    const owners = new Set((local.length ? local : rows).map(row => row[field]));
     return owners.size === 1 ? [...owners][0] : null;
   }
 }

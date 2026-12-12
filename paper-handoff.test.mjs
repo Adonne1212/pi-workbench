@@ -120,10 +120,17 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       app = await openWebWorkbench(runtime, 0);
       await waitFor(s => s.connection === "online");
       assert.equal((await post("/api/chat", { text: "请用选定论文的第二页整理一个代码任务草稿。", clientMessageId: "source-paper-test" })).status, 202);
-      const draft = (await waitFor(s => !s.busy && s.tasks[0]?.status === "draft")).tasks[0];
+      let draft = (await waitFor(s => !s.busy && s.tasks[0]?.status === "draft")).tasks[0];
       assert.deepEqual(draft.sources.map(s => s.id), [id]);
       assert.equal((await post("/api/chat",{text:historyMarker,expectedFocus:draft.id,clientMessageId:"record-history-marker"})).status,202);
       await waitFor(s => !s.busy && s.messages.some(message => message.text === "收到项目记录"));
+      const originalChecks = draft.checks;
+      async function moveDraft(directory, mode, checks) {
+        const res = await post("/api/drafts/update",{id:draft.id,expectedRevision:draft.revision,patch:{directory,mode,checks}});
+        assert.equal(res.status,200);
+        draft = await res.json();
+      }
+      await moveDraft(library, "read", []);
       for (const target of [code, library]) {
         historyDirectory = target; historyHits = undefined;
         assert.equal((await post("/api/chat",{text:"核对登记的项目记录"})).status,202);
@@ -131,6 +138,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
         assert.equal(historyHits.some(hit => hit.excerpt.includes(historyMarker)), target === code);
       }
       historyDirectory = undefined;
+      await moveDraft(code, "write", originalChecks);
       const getSource = kind => fetch(app.origin + "/api/tasks/" + draft.id + "/sources/" + id + "/" + kind);
       assert.equal((await getSource("pdf")).status, 200);
       assert.equal((await post("/api/drafts/update", {id:draft.id,expectedRevision:draft.revision,patch:{sourceIds:["unknown"]}})).status, 409);

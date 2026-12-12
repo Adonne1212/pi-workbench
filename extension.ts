@@ -253,7 +253,7 @@ export default function workbench(pi: ExtensionAPI) {
       checks: Type.Optional(Type.Array(Type.String())),
       steps: Type.Optional(Type.Array(Type.String())),
       constraints: Type.Optional(Type.Array(Type.String())),
-      deliverables: Type.Optional(Type.Array(Type.String())),
+      deliverables: Type.Optional(Type.Array(Type.String(), {description:"每行一项。需交付的具体文件写作 文件：相对路径，文字答复写作普通说明。"})),
       unresolved: Type.Optional(Type.Array(Type.String())),
       sourceIds: Type.Optional(Type.Array(Type.String(), { maxItems: 4, description: "Exact sourceIds of PDF passages read in this conversation and selected for this task. Use [] to remove all." })),
       selectedSkillIds: Type.Optional(Type.Array(Type.String())),
@@ -367,12 +367,11 @@ export default function workbench(pi: ExtensionAPI) {
       if (params.id && params.directory) throw new Error("Choose either a task id or a confirmed project directory.");
       const task = params.directory ? undefined : current(params.id);
       const workspace = task ? task.workspace : inspectWorkspace(params.directory, "read");
-      const tasks = store.read().tasks;
       return reply({ project: workspace.root, hits: await readHistory([
         join(agentDir, "sessions"), join(directory, "main-session"), join(directory, "sessions"),
       ], workspace.project, params.query, {
         activeFile: ctx.sessionManager.getSessionFile(), branchIds: new Set(ctx.sessionManager.getBranch().map(entry => entry.id)),
-        projectOfUser: (message, file) => tasks[receipts.focusOf(message, file)]?.workspace.project,
+        projectOfUser: (message, file) => receipts.projectOf(message, file),
         mainDir: join(directory, "main-session"), workerDir: join(directory, "sessions"), taskId: task?.id,
         includeOtherVersions: params.includeOtherVersions === true,
       }) });

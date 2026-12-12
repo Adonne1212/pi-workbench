@@ -73,3 +73,23 @@ test("a handled shortcut replays its visible outcome after restart", t => {
   const reopened = f.restart();
   assert.equal(reopened.replay(reopened.get(id),"继续","A").feedback,"任务 A 已结项");
 });
+
+test("migration only attributes provably unmoved legacy drafts and freezes that attribution", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE state(id INTEGER PRIMARY KEY, body TEXT); CREATE TABLE chat_requests(id TEXT PRIMARY KEY,body TEXT,expected TEXT,focus TEXT,session TEXT,start_offset INTEGER,end_offset INTEGER,message_id TEXT,state TEXT)");
+    const tasks = {a:{revision:1,workflowVersion:2,workspace:{project:"A"}},b:{revision:3,workflowVersion:2,workspace:{project:"B"}}};
+    db.prepare("INSERT INTO state VALUES(1,?)").run(JSON.stringify({tasks}));
+    for(const id of ["a","b"]) db.prepare("INSERT INTO chat_requests(id,body,focus,message_id,state) VALUES(?,'text',?,?,'sent')").run(id,id,id);
+    let receipts = new ChatReceipts(db);
+    const message = {id:"a",text:"text"};
+    assert.equal(receipts.projectOf(message,null),"A");
+    assert.equal(receipts.projectOf({...message,id:"b"},null),null);
+    tasks.a.workspace.project="B"; tasks.a.revision++;
+    db.prepare("UPDATE state SET body=?").run(JSON.stringify({tasks}));
+    receipts=new ChatReceipts(db);
+    assert.equal(receipts.projectOf(message,null),"A");
+    receipts.begin("next","later","a","a",null);
+    assert.equal(receipts.get("next").project,"B");
+  } finally {db.close();}
+});

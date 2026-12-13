@@ -1,3 +1,4 @@
+import { Decisions } from "./decisions.mjs";
 import { Projects } from "./projects.mjs";
 import { compareExecutionOrder, needsReviewReason } from "./web/task-rules.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -148,6 +149,7 @@ export class TaskStore {
     this.db.exec("CREATE TABLE IF NOT EXISTS frontend (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL, kind TEXT NOT NULL)");
     this.db.prepare("INSERT OR IGNORE INTO state VALUES (1, ?)").run(JSON.stringify({ version: 1, focus: null, tasks: {} }));
     this.projects = new Projects(this.db);
+    this.decisions = new Decisions(this);
     this.select = this.db.prepare("SELECT body FROM state WHERE id=1");
     this.save = this.db.prepare("UPDATE state SET body=? WHERE id=1");
   }

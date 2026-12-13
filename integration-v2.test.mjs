@@ -324,3 +324,31 @@ test("one project joins multiple task roots without changing focus, authorizatio
     assert.equal(f.store.projects.forWorkspace(f.store.read().tasks[updated.tasks.find(task=>task.projectId === id).id].workspace.project).name,"研究组");
   } finally { await f.close(); }
 });
+
+test("project decisions preserve evidence across revisions, retries, retirement and restart", async () => {
+  const f = await setup();
+  try {
+    const save = body => f.post("/api/projects/decisions",body);
+    const draft = await (await f.post("/api/drafts/create",fields(f.directory))).json();
+    const {id:project} = await (await f.post("/api/projects/save",{name:"研究",directories:[f.directory]})).json();
+    const input = {project,projectRevision:1,request:"first",taskId:draft.id,statement:"使用原始数据",reason:"保留证据"};
+    const first = await (await save(input)).json();
+    assert.equal(first.revision,1);
+    assert.deepEqual(await (await save(input)).json(),first);
+    assert.equal((await save({...input,statement:"冲突"})).status,409);
+    const corrected = {...input,...first,request:"edit",statement:"使用副本",reason:"保护原件"};
+    assert.equal((await save(corrected)).status,200);
+    assert.equal((await save({...corrected, request:"stale"})).status,409);
+    await f.restart();
+    assert.deepEqual(f.store.decisions.context(project).map(row=>row.statement),["使用副本"]);
+    const latest = {...corrected,revision:2,request:"retire",reason:"实验结束",retired:true};
+    assert.equal((await save(latest)).status,200);
+    assert.deepEqual(f.store.decisions.context(project),[]);
+    assert.equal((await save({...latest,revision:3,request:"invalid"})).status,409);
+    const history = await fetch(f.app.origin+"/api/projects/decisions?project="+project).then(r=>r.json());
+    assert.deepEqual(history.map(row=>row.revision),[3,2,1]);
+    assert.equal(history[2].source.title,draft.title);
+    assert.equal((await save({...input,request:"wrong",taskId:"unknown"})).status,409);
+    assert.equal((await f.state()).projects[0].decisionVersion,3);
+  } finally { await f.close(); }
+});

@@ -1,3 +1,4 @@
+export { createDecisionView } from "./decision-view.js";
 export { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles } from "./task-rules.js";
 
 // Shared, dependency-free browser helpers. Rendering always uses DOM text nodes.

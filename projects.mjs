@@ -14,10 +14,11 @@ export class Projects {
 
   list() {
     const projects = new Map();
-    for (const row of this.db.prepare(`SELECT p.*, r.directory, r.identity FROM projects p
+    for (const row of this.db.prepare(`SELECT p.*, r.directory, r.identity,
+      (SELECT max(sequence) FROM project_decisions WHERE project=p.id) AS decisionVersion FROM projects p
       LEFT JOIN project_roots r ON r.project_id=p.id ORDER BY p.name,r.directory`).all()) {
       if (!projects.has(row.id)) projects.set(row.id, {
-        id: row.id, name: row.name, goal: row.goal, revision: row.revision, roots: [],
+        id: row.id, name: row.name, goal: row.goal, revision: row.revision, decisionVersion: row.decisionVersion ?? 0, roots: [],
       });
       if (row.identity) projects.get(row.id).roots.push({ directory: row.directory, identity: row.identity });
     }

@@ -771,3 +771,9 @@ button:disabled { opacity:.65; }
 .project-dialog input,.project-dialog textarea { display:block; width:100%; color:inherit; font:inherit; background:transparent; border:1px solid #c8b9a5; padding:10px; margin-top:5px }
 #project-error { color:#922a25 }
 .desk-title,.desk-secondary { overflow-wrap:anywhere; min-width:0 }
+.decision-list { margin-bottom:26px; padding-bottom:16px; border-bottom:1px solid #c8b9a5 }
+.decision-record { padding:14px 0; border-top:1px solid #ded5c6; white-space:pre-wrap }
+.decision-record small { display:block; margin-bottom:5px }
+.decision-record button { margin-right:18px; min-height:36px }
+#decision-source { width:100%; color:inherit; background:var(--paper); padding:9px; font:inherit }
+#decision-error { color:#922a25 }

@@ -1,4 +1,4 @@
-import { projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -443,6 +443,7 @@ byId("project-form").addEventListener("submit", async event => {
   } finally { submit.disabled = false; }
 });
 
+const decisions = createDecisionView({ el, button, disclosure, date, post, refresh, openTask, byId });
 function renderOverview() {
   if (view !== "overview") return;
   const project = renderProjectMenu();
@@ -483,6 +484,7 @@ function renderOverview() {
   main.append(group("需要你处理",needs,"暂时没有需要你确认的工作。","01",Infinity),group("进行中的工作",active,"当前没有排队或执行中的任务。","02",Infinity),group("最近完成",done,"尚无已确认结项的任务。","03",5));
   const current = tasks.find(t => t.id === state.focus);
   if (project) {
+    side.append(decisions.panel(project, tasks));
     side.append(el("p","desk-kicker","项目进展"),el("h3","","最近更新"));
     for (const task of sorted.slice(0, 3)) {
       const progress = task.report?.next || task.report?.summary || task.activity || task.objective || "";

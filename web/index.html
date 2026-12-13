@@ -50,6 +50,16 @@
             <div class="form-actions"><button class="detail-button primary" id="project-save" type="submit">保存项目</button><button class="text-button" type="button" id="project-cancel">取消</button></div>
           </form>
         </dialog>
+        <dialog id="decision-dialog" class="project-dialog" aria-labelledby="decision-title">
+          <form id="decision-form">
+            <h2 id="decision-title">记录决定</h2>
+            <label class="field">决定<textarea id="decision-statement" required rows="3" maxlength="400"></textarea></label>
+            <label class="field">理由与依据<textarea id="decision-reason" required rows="3" maxlength="1200"></textarea></label>
+            <label class="field">关联任务<select id="decision-source"></select></label>
+            <p role="alert" id="decision-error" hidden></p>
+            <div class="form-actions"><button class="detail-button primary" type="submit" id="decision-save">保存决定</button><button class="text-button" type="button" id="decision-cancel">取消</button></div>
+          </form>
+        </dialog>
         <div id="overview-body"></div></div></section>
       <section id="chat-panel" class="chat-panel" role="tabpanel" aria-labelledby="chat-tab">
         <div class="conversation" id="conversation" aria-label="工作台对话"><div class="timeline" id="timeline"></div></div>

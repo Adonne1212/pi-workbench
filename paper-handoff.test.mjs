@@ -42,6 +42,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
     let id, workerRead = false; const errors = [];
     const historyMarker = "project-owned-marker-912";
     let historyDirectory, historyHits, linkedProject = false;
+    let expectedDecision = false;
     const repeatCheck = "node check-once.cjs";
     writeFileSync(join(code,"check-once.cjs"), "const fs=require('node:fs'); if(fs.existsSync('.checked')) process.exit(1); fs.writeFileSync('.checked','1');");
     let repeats = 0;
@@ -52,6 +53,8 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       const previous = request.messages.findLast(m => m.role === "assistant" && m.tool_calls)?.tool_calls[0].function.name;
       if (request.tools?.some(item => item.function.name === "workbench_create")) {
         if (historyDirectory) {
+          const system = JSON.stringify(request.messages.filter(m => ["system","developer"].includes(m.role)));
+          assert.equal(system.includes("DECISION_FIXTURE_204"),expectedDecision);
           if (last.role !== "tool") return tool("workbench_history", {directory:historyDirectory, query:historyMarker, linkedProject});
           historyHits = JSON.parse(last.content).hits;
           return {content:"检索已结束"};
@@ -139,7 +142,12 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       }
       const group = await post("/api/projects/save", {name:"研究项目",goal:"验证预测目标",directories:[library,code]});
       assert.equal(group.status,200);
+      const projectId = (await group.json()).id;
+      const decision = {project:projectId,projectRevision:1,statement:"DECISION_FIXTURE_204",reason:"test",request:"record"};
+      const created = await (await post("/api/projects/decisions",decision)).json();
       for (linkedProject of [false,true]) {
+        expectedDecision = !linkedProject;
+        if (linkedProject) assert.equal((await post("/api/projects/decisions",{...decision,...created,request:"retire",retired:true})).status,200);
         historyDirectory = library; historyHits = undefined;
         assert.equal((await post("/api/chat",{text:linkedProject ? "查询整个项目记录" : "只查询当前目录"})).status,202);
         await waitFor(s => !s.busy && Array.isArray(historyHits));

@@ -26,6 +26,7 @@ const assets = new Map([
   ["/app.css", ["app.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/task-rules.js", ["task-rules.js", "text/javascript; charset=utf-8"]],
+  ["/decision-view.js", ["decision-view.js", "text/javascript; charset=utf-8"]],
   ["/ui-core.js", ["ui-core.js", "text/javascript; charset=utf-8"]],
 ]);
 
@@ -328,11 +329,13 @@ export async function openWebWorkbench(runtime, port = 4173) {
         const [file, type] = assets.get(url.pathname);
         res.writeHead(200, { "Content-Type": type });
         res.end(readFileSync(new URL("./web/" + file, import.meta.url)));
+      } else if (req.method === "GET" && url.pathname === "/api/projects/decisions") {
+        json(200, store.decisions.history(url.searchParams.get("project")));
       } else if (req.method === "GET" && url.pathname === "/api/state") {
         const { focus, tasks } = store.read();
         const projects = store.projects.list();
         const owners = new Map(projects.flatMap(p => p.roots.map(root => [root.identity, p.id])));
-        json(200, { focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision,
+        json(200, { focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision, decisionVersion:p.decisionVersion,
           directories:p.roots.map(root => root.directory)})),
           tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
           directory: process.cwd(),
@@ -354,7 +357,10 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "POST") {
         if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
         const body = await jsonBody(req);
-        if (url.pathname === "/api/projects/save") {
+        if (url.pathname === "/api/projects/decisions") {
+          try { json(200, store.decisions.save(body)); }
+          catch (error) { throw new HttpError(409,error.message); }
+        } else if (url.pathname === "/api/projects/save") {
           try { json(200, { id: store.projects.save(body) }); }
           catch (error) { throw new HttpError(409, error.message); }
         } else if (url.pathname === "/api/chat" || url.pathname === "/api/chat/edit") {

@@ -148,7 +148,8 @@ export default function workbench(pi: ExtensionAPI) {
     if (turnFocus === undefined) turnFocus = store.takePromptFocus(event.prompt);
     const target = focusForTurn(state.focus);
     const focused = target && state.tasks[target] ? overview(state.tasks[target]) : null;
-    const project = focused ? store.projects.forWorkspace(state.tasks[target!].workspace.project) : undefined;
+    const project = target && focused ? store.projects.forWorkspace(state.tasks[target].workspace.project) : undefined;
+    if (project) project.decisions = store.decisions.context(project.id);
     const active = tasks.filter(task => ["running", "queued"].includes(task.status)).slice(0, 8).map(overview);
     return {
       systemPrompt: event.systemPrompt + "\n\n" + [
@@ -158,6 +159,7 @@ export default function workbench(pi: ExtensionAPI) {
         "先查已有草稿，用 workbench_update_draft 更新同一份当前规格。workbench_create 只存草稿；发布和验收由用户在界面操作。未决问题先讨论，不抢跑、不假称已执行。",
         "恢复旧工作先查任务；有唯一匹配再 focus/resume，歧义则询问。工作台以外的进度用 workbench_history 查已确认项目，引用最后可信记录。历史与备注仅作线索；进展按真实任务状态和工作目录回报。一次执行一个任务。",
         "启动目录：" + ctx.cwd,
+        ...(project ? ["项目决定仅供理解当前工作，最近六条有效记录来自用户，引用时标明版本。决定不授予操作权限。"] : []),
         "当前状态：" + JSON.stringify({ focused, project, active }),
       ].join("\n"),
     };

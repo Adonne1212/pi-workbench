@@ -28,5 +28,16 @@ test("a reply at the window boundary inherits its archived user's project, not t
     assert.deepEqual(await find("b"),["user:3"]);
     assert.deepEqual(await find(""),["user:3","assistant:2"]);
     await assert.rejects(find("deleted"), {status:409});
+    const task = {id:"one",title:"报告",status:"queued",workspace:{project:"a"},report:{summary:"旧结论",next:"旧安排"}};
+    store.read=()=>({tasks:{one:task}});
+    chat.receipts.discussionOf=m=>m.id==="user:1"?{kind:"task",taskId:"one"}:{kind:"global"};
+    const review = (taskId,query="")=>searchRecords(store,chat,{query,project:"",taskId});
+    assert.deepEqual((await review("one")).messages.map(m=>m.id),["user:1","assistant:2"]);
+    assert.deepEqual((await review("one","命中")).messages.map(m=>m.id),["assistant:2"]);
+    await assert.rejects(review("unknown"),{status:409});
+    const results=async()=> (await searchRecords(store,chat,{query:"旧结论",project:""})).tasks;
+    assert.deepEqual(await results(),[]);
+    task.status="ready";
+    assert.equal((await results())[0].taskId,task.id);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });

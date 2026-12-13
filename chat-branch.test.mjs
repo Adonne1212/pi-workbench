@@ -374,9 +374,17 @@ test("real Pi selects workspace turns across focus, restart and fork", { timeout
     const prefix = [["user","原项目记录"],["assistant","回执 1"]];
     assert.deepEqual(provider.transcripts[2], [...prefix,["user","接着谈"]]);
     assert.equal(state.messages.length, 6);
+    const recall = (taskId, query="") => checkedPost(app,"/api/search",{branch:state.branch,project:"",taskId,query},200);
+    assert.deepEqual((await recall(a.id)).messages.map(m=>m.excerpt),["接着谈","回执 3","原项目记录","回执 1"]);
+    assert.deepEqual((await recall(b.id,"回执")).messages.map(m=>m.excerpt),["回执 2"]);
+    assert.equal(provider.transcripts.length,3);
+    assert.equal((await waitForState(app,s=>!s.busy,"discussion unchanged")).focus,a.id);
     await checkedPost(app, "/api/chat/edit", { messageId:state.messages.at(-2).id,
       text:"重新讨论", clientMessageId:"workspace-edit-4" }, 202);
-    await waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 4", "fork");
+    const forked=await waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 4", "fork");
+    const history=await checkedPost(app,"/api/search",{branch:forked.branch,taskId:a.id,project:"",query:""},200);
+    assert.deepEqual(history.messages.map(m=>m.excerpt),["重新讨论","回执 4","原项目记录","回执 1"]);
+    await checkedPost(app,"/api/search",{branch:state.branch,taskId:a.id,project:"",query:""},409);
     assert.deepEqual(provider.transcripts[3], [...prefix,["user","重新讨论"]]);
   });
 });

@@ -179,6 +179,30 @@ test('paging keeps the live window, preserves earlier text across polls and rese
   assert.deepEqual(ids(), ['user-one','reply']);
 });
 
+test("brief and result recall use only their task, then desk search resets its scope",async()=>{
+  const f=fixture(); await f.settle();
+  f.state.branch='abc';
+  f.state.tasks.push({...structuredClone(f.task),id:'second',status:'done'});
+  await f.poll();
+  const modal=f.get('search-dialog'); modal.showModal=()=>{modal.open=true;}; modal.close=()=>{modal.open=false;};
+  const open=async id=>{
+    await f.get('task-list').querySelectorAll('button').find(n=>n.dataset.taskId===id).click();
+    await f.get('detail-body').querySelectorAll('button').find(n=>n.textContent==='回看讨论').click();
+  };
+  const last=()=>f.requests.filter(r=>r.url==='/api/search').at(-1).body;
+  await open(f.task.id);
+  assert.equal(last().taskId,f.task.id); assert.equal(last().query,''); modal.close();
+  await open('second'); assert.equal(last().taskId,'second');
+  f.get('record-query').value='结论'; await f.get('search-form').requestSubmit();
+  assert.equal(last().query,'结论'); assert.equal(last().taskId,'second'); modal.close();
+  await f.get('overview-tab').click(); await f.get('search-open').click();
+  assert.equal(f.get('record-query').value,'');
+  f.get('record-query').value='范围'; await f.get('search-form').requestSubmit();
+  assert.equal(last().taskId,undefined);
+  assert.equal(f.state.focus,f.task.id);
+  assert.ok(!f.requests.some(r=>r.url==='/api/tasks/control'||r.url==='/api/chat'));
+});
+
 test("search jumps to an archived message without changing the draft or focus", async () => {
   const f = fixture();
   await f.settle();

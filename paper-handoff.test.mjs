@@ -178,6 +178,8 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.equal(movedState.branch,originalBranch.branch);
       assert.deepEqual(sourceTurn.discussion,{kind:"task",taskId:draft.id});
       assert.deepEqual(movedState.messages.find(m=>m.id===sourceTurn.id).discussion,{kind:"changed"});
+      const movedRecall = await post("/api/search",{branch:movedState.branch,taskId:draft.id,project:"",query:historyMarker});
+      assert.deepEqual((await movedRecall.json()).messages,[]);
       for (const target of [code, library]) {
         historyDirectory = target; historyHits = undefined;
         assert.equal((await post("/api/chat",{text:"核对登记的项目记录"})).status,202);

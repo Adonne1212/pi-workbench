@@ -1,5 +1,6 @@
 import { readEarlier } from "./chat-history.mjs";
 import { isTaskHidden } from "./store.mjs";
+import { currentReport } from "./web/task-rules.js";
 
 const limit = 20;
 function snippet(text, query) {
@@ -34,8 +35,31 @@ async function* matchingTurns(chat, query) {
   if (hits.length) yield { hits };
 }
 
+async function taskDiscussion(store, chat, taskId, query) {
+  const {tasks} = store.read();
+  const task = tasks[taskId];
+  const unavailable = () => Object.assign(Error("任务归属已变化，请重新打开任务。"), {status:409});
+  if (!Object.hasOwn(tasks,taskId) || isTaskHidden(task)) throw unavailable();
+  const results = {branch:chat.branch, tasks:[], decisions:[], messages:[]};
+  for await (const {user,hits} of matchingTurns(chat,query)) {
+    if (!user || chat.receipts.discussionOf(user,chat.sessionFile,tasks).taskId !== taskId) continue;
+    // Recent turns first, but keep each question ahead of its replies.
+    results.messages.push(...hits.slice(0,limit-results.messages.length).reverse());
+    if (results.messages.length === limit) break;
+  }
+  const current = store.read().tasks[taskId];
+  if (!current || isTaskHidden(current) || task.workspace.project !== current.workspace.project) throw unavailable();
+  return results;
+}
+
 export async function searchRecords(store, chat, input) {
   const query = typeof input.query === "string" && input.query.trim().toLowerCase();
+  if (input.taskId !== undefined) {
+    if (typeof input.taskId !== "string" || !input.taskId || input.project !== "" ||
+        typeof query !== "string" || query.length > 100)
+      throw Object.assign(Error("请选择一项任务，关键词最多 100 个字符。"), {status:400});
+    return taskDiscussion(store,chat,input.taskId,query);
+  }
   if (!query || query.length > 100 || typeof input.project !== "string")
     throw Object.assign(Error("请输入 1 至 100 个字符。"), {status:400});
   const projects = store.projects.list();
@@ -52,7 +76,8 @@ export async function searchRecords(store, chat, input) {
     if (isTaskHidden(task)) continue;
     const project = owners.get(task.workspace.project);
     if (selected && selected !== project) continue;
-    const excerpt = [task.title, task.objective, task.report?.summary, task.report?.next]
+    const report = currentReport(task);
+    const excerpt = [task.title, task.objective, report?.summary, report?.next]
       .map(text => snippet(text,query)).find(Boolean);
     if (excerpt) results.tasks.push({taskId:task.id, project:project?.name, excerpt, at:task.updatedAt});
     if (results.tasks.length === limit) break;

@@ -308,6 +308,9 @@ async function control(task, action, value, record = null) {
   }
 }
 function openTask(task) { setView("task", task.id); }
+function appendDiscussionHistory(actions, task) {
+  if (task && !task.hidden) actions.append(button("text-button", "回看讨论", () => reviewDiscussion(task, taskOrigin(task))));
+}
 function discussionButton(task) {
   const trigger = button("text-button", state.focus === task.id ? "回到对话" : "转到对话讨论此任务", async () => {
     trigger.disabled = true;
@@ -829,7 +832,7 @@ function mergeWindow(next) {
   expandedHistory = false;
 }
 
-createSearchView({byId, el, button, post, getState:() => state, getProject:() => projectFilter, openTask, labels,
+const reviewDiscussion = createSearchView({byId, el, button, post, getState:() => state, getProject:() => projectFilter, openTask, labels,
   async reveal(id, current) {
     if (!state.messages.some(m => m.id === id)) await loadEarlier(id, current);
     const target = timelineRows.get("msg:" + id)?.node;
@@ -1264,6 +1267,7 @@ function draftBrief(record) {
     draftRecords.delete(record.id); removeLocal("pi-workbench:draft:" + record.id); draftUI = null; detailKey = ""; renderTask();
   });
   actions.append(publish, edit, button("text-button", "回到对话讨论", () => discussDraft(record)), reload);
+  appendDiscussionHistory(actions, state.tasks.find(t=>t.id===record.id));
   root.append(actions);
   draftUI = { record, caption: intro, requirements, publish, reload, brief: true };
   refreshDraftReadiness(); return root;
@@ -1527,7 +1531,9 @@ function resultView(task) {
   if (["running", "queued"].includes(task.status)) { const pause = button("detail-button", task.stopping ? "正在暂停…" : "暂停任务", () => void control(task, "pause")); pause.dataset.taskAction = "pause"; pause.disabled = task.stopping || pendingTaskActions.has(task.id) || state.connection !== "online"; actions.append(pause); }
   else if (canResume.has(task.status) && !task.branchBlocked) { const resume = button("detail-button", "继续执行任务", () => void control(task, "resume")); resume.dataset.taskAction = "resume"; resume.disabled = Boolean(task.run?.stopUnconfirmed) || pendingTaskActions.has(task.id) || state.connection !== "online"; actions.append(resume); }
   if (canNote.has(task.status)) add("补充或更正", "note");
-  actions.append(discussionButton(task)); root.append(actions);
+  actions.append(discussionButton(task));
+  appendDiscussionHistory(actions, task);
+  root.append(actions);
   if (taskFeedback.has(task.id)) { const feedback = el("p", "task-feedback", taskFeedback.get(task.id)); feedback.setAttribute("role", "status"); root.append(feedback); }
   const checks = report ? reviewRows(task.acceptance || [], report.reportedChecks || []) : [];
   if (task.status === "ready" || task.status === "done") {

@@ -26,6 +26,7 @@
 | [`chat-versions.mjs`](../chat-versions.mjs)、[`chat-branch.test.mjs`](../chat-branch.test.mjs) | 历史消息定位、原生分叉、版本选择和重试回执。回归捕获真实 Pi 发给隔离服务的对话内容 |
 | [`launch.mjs`](../launch.mjs)、[`runtime.mjs`](../runtime.mjs)、[`extension.ts`](../extension.ts) | 终端入口与公共启动路径。前台用 Pi 扩展讨论需求、读取上下文和登记任务，扩展调度已发布任务 |
 | [`store.mjs`](../store.mjs)、[`worker.mjs`](../worker.mjs)、[`worker-process.mjs`](../worker-process.mjs) | SQLite 保存任务版本、证据、审核和执行槽。执行器用任务会话运行原生 Pi。Windows 停止未确认时保留执行槽 |
+| [`conversation-context.mjs`](../conversation-context.mjs)、[`chat-receipts.mjs`](../chat-receipts.mjs) | 网页讨论按发言回执选择活动分支的历史轮次，工具调用期间固定范围 |
 | [`workspace.mjs`](../workspace.mjs)、[`history.mjs`](../history.mjs)、[`skills.mjs`](../skills.mjs)、[`voice.mjs`](../voice.mjs) | 项目定位、按项目查历史、技能选择与装载证据、现有语音桥接 |
 
 论文页由 [材料查阅](../context.mjs) 提取，[摘录登记](../paper-sources.mjs) 将选段与草稿修订关联。[执行器工具](../worker-sources.ts) 按运行编号读取已发布的材料，[阅读页](../paper-view.mjs) 用同一版本打开原件。

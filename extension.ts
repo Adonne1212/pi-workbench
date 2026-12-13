@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { TaskStore } from "./store.mjs";
 import { inspectWorkspace } from "./workspace.mjs";
+import { selectConversation } from "./conversation-context.mjs";
 import { ChatReceipts } from "./chat-receipts.mjs";
 import { readHistory } from "./history.mjs";
 import { selectSources, sourceLabel } from "./paper-sources.mjs";
@@ -120,7 +121,15 @@ export default function workbench(pi: ExtensionAPI) {
   // Undefined follows the terminal focus. Null explicitly binds a web turn to the global conversation.
   let turnFocus: string | null | undefined;
   const focusForTurn = (focus: string | null) => turnFocus === undefined ? focus : turnFocus;
-  pi.on("agent_end", () => { turnFocus = undefined; });
+  // Tool calls may change turnFocus. Scope is pinned to the original web request.
+  let conversationWorkspace: string | null | undefined;
+  pi.on("agent_end", () => { turnFocus = conversationWorkspace = undefined; });
+  pi.on("context", (event, ctx) => {
+    if (conversationWorkspace === undefined) return;
+    const session = ctx.sessionManager.getSessionFile();
+    return { messages: selectConversation(event.messages, conversationWorkspace,
+      (message: { id: string; text: string }) => receipts.projectOf(message, session)) };
+  });
 
   function current(id?: string) {
     const state = store.read();
@@ -150,7 +159,9 @@ export default function workbench(pi: ExtensionAPI) {
     const focused = target && state.tasks[target] ? overview(state.tasks[target]) : null;
     const project = target && focused ? store.projects.forWorkspace(state.tasks[target].workspace.project) : undefined;
     if (project) project.decisions = store.decisions.context(project.id);
-    const active = tasks.filter(task => ["running", "queued"].includes(task.status)).slice(0, 8).map(overview);
+    conversationWorkspace = turnFocus === undefined ? undefined : target && focused ? state.tasks[target].workspace.project : null;
+    const active = tasks.filter(task => ["running", "queued"].includes(task.status) &&
+      (conversationWorkspace === undefined || task.workspace.project === conversationWorkspace)).slice(0, 8).map(overview);
     return {
       systemPrompt: event.systemPrompt + "\n\n" + [
         "你是用户的个人 Pi 入口，中文交流。高频工作是长期项目开发、论文思路到代码、文档材料。普通问答直接回答；复杂工作先查必要材料、讨论关键取舍，讲清楚后再整理草稿。",
@@ -158,6 +169,7 @@ export default function workbench(pi: ExtensionAPI) {
         "草稿明确目录、目标、交付物、步骤、验收和边界；缺输入和决定列 unresolved，不编造。修改文件或执行命令用 write；只读用 read。检查命令只填已明确的原命令。",
         "先查已有草稿，用 workbench_update_draft 更新同一份当前规格。workbench_create 只存草稿；发布和验收由用户在界面操作。未决问题先讨论，不抢跑、不假称已执行。",
         "恢复旧工作先查任务；有唯一匹配再 focus/resume，歧义则询问。工作台以外的进度用 workbench_history 查已确认项目，引用最后可信记录。历史与备注仅作线索；进展按真实任务状态和工作目录回报。一次执行一个任务。",
+        ...(conversationWorkspace !== undefined ? ["对话只自动带入当前工作区或全局讨论中对应的历史。跨项目回顾先确认目标，再按需查询任务和历史。"] : []),
         "启动目录：" + ctx.cwd,
         ...(project ? ["项目决定仅供理解当前工作，最近六条有效记录来自用户，引用时标明版本。决定不授予操作权限。"] : []),
         "当前状态：" + JSON.stringify({ focused, project, active }),

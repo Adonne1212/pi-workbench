@@ -55,6 +55,8 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
         if (historyDirectory) {
           const system = JSON.stringify(request.messages.filter(m => ["system","developer"].includes(m.role)));
           assert.equal(system.includes("DECISION_FIXTURE_204"),expectedDecision);
+          assert.ok(!request.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes(historyMarker)));
+          assert.ok(!JSON.stringify(request.messages).includes("收到项目记录"));
           if (last.role !== "tool") return tool("workbench_history", {directory:historyDirectory, query:historyMarker, linkedProject});
           historyHits = JSON.parse(last.content).hits;
           return {content:"检索已结束"};

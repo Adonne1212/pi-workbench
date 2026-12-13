@@ -218,7 +218,7 @@ test("an edit forks the real Pi context before the selected turn and persists th
 
 // Keep the execution slot occupied so a wrongly resumed fixture task is observable
 // as queued without starting a detached worker during the failing test.
-function focusTasks(home, directory) {
+function focusTasks(home, directory, other = directory) {
   const store = new TaskStore(home);
   try {
     const fields = { objective: "核对聊天归属", acceptance: ["看到正确任务"], mode: "read",
@@ -227,7 +227,7 @@ function focusTasks(home, directory) {
     const running = store.reserve();
     assert.ok(store.claim(running.id, running.run.id, process.pid));
     const a = store.createDraft({ ...fields, title: "历史任务 A" });
-    const b = store.create({ ...fields, title: "暂停任务 B" });
+    const b = store.create({ ...fields, workspace: { ...fields.workspace, cwd:other, root:other, project:other }, title: "暂停任务 B" });
     store.control("pause", b.id);
     store.control("focus", a.id);
     return { a, b };
@@ -246,6 +246,34 @@ function providerFocus(systemPrompt) {
   assert.ok(status, "The provider must receive Pi's current task context");
   return JSON.parse(status[1]).focused?.id ?? null;
 }
+
+test("real Pi selects workspace turns across focus, restart and fork", { timeout: 90000 }, async () => {
+  await withRealPi(async ({ runtime, directory, open, provider }) => {
+    const other = join(directory, "other");
+    await mkdir(other);
+    const { a, b } = focusTasks(runtime.home, directory, other);
+    let app = await open();
+    async function discuss(task, text, n) {
+      await checkedPost(app, "/api/tasks/control", { action:"focus", id:task.id }, 200);
+      await checkedPost(app, "/api/chat", { text, expectedFocus:task.id, clientMessageId:"workspace-turn-" + n }, 202);
+      return waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 " + n, text);
+    }
+    await discuss(a, "原项目记录", 1);
+    await discuss(b, "另一个项目", 2);
+    assert.deepEqual(provider.transcripts[1], [["user","另一个项目"]]);
+    assert.ok(!provider.systemPrompts[1].includes("占用测试执行槽"));
+    assert.equal((await app.close()).frontendStopped, true);
+    app = await open();
+    const state = await discuss(a, "接着谈", 3);
+    const prefix = [["user","原项目记录"],["assistant","回执 1"]];
+    assert.deepEqual(provider.transcripts[2], [...prefix,["user","接着谈"]]);
+    assert.equal(state.messages.length, 6);
+    await checkedPost(app, "/api/chat/edit", { messageId:state.messages.at(-2).id,
+      text:"重新讨论", clientMessageId:"workspace-edit-4" }, 202);
+    await waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 4", "fork");
+    assert.deepEqual(provider.transcripts[3], [...prefix,["user","重新讨论"]]);
+  });
+});
 
 for (const scenario of ["普通更正", "继续", "旧会话"]) {
   test("real Pi historical edit with a different focused task: " + scenario, { timeout: 90_000 }, async () => {

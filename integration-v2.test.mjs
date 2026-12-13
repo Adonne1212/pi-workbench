@@ -297,3 +297,30 @@ test("first dispatch detects a dirty transition and retries still require confir
     assert.equal(f.store.read().tasks[next.id].requireInitialCheck,false);
   } finally { await f.close(); }
 });
+
+test("one project joins multiple task roots without changing focus, authorization or history on stale edits", async () => {
+  const f = await setup();
+  try {
+    const other = join(f.base, "other"); mkdirSync(other);
+    for (const directory of [f.directory,other]) await f.post("/api/drafts/create",fields(directory));
+    const before = await f.state();
+    const spec = {name:"论文与代码",goal:"验证预测目标",directories:[f.directory,other]};
+    const response = await f.post("/api/projects/save",spec);
+    assert.equal(response.status,200);
+    const {id} = await response.json();
+    await f.restart();
+    const state = await f.state();
+    assert.equal(state.focus,before.focus);
+    assert.equal(state.tasks.length,2);
+    assert.deepEqual(state.tasks.map(({projectId,...task})=>task),before.tasks.map(({projectId,...task})=>task));
+    assert.ok(state.tasks.every(task=>task.projectId===id));
+    assert.equal((await f.post("/api/projects/save",{...spec,name:"冲突"})).status,409);
+    const edit = {id,revision:1,...spec,name:"研究组",directories:[other]};
+    assert.equal((await f.post("/api/projects/save",edit)).status,200);
+    assert.equal((await f.post("/api/projects/save",edit)).status,409);
+    const updated = await f.state();
+    assert.equal(updated.projects[0].revision,2);
+    assert.equal(updated.tasks.filter(task=>task.projectId===id).length,1);
+    assert.equal(f.store.projects.forWorkspace(f.store.read().tasks[updated.tasks.find(task=>task.projectId === id).id].workspace.project).name,"研究组");
+  } finally { await f.close(); }
+});

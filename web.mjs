@@ -330,7 +330,12 @@ export async function openWebWorkbench(runtime, port = 4173) {
         res.end(readFileSync(new URL("./web/" + file, import.meta.url)));
       } else if (req.method === "GET" && url.pathname === "/api/state") {
         const { focus, tasks } = store.read();
-        json(200, { focus, tasks: Object.values(tasks).map(publicTask), directory: process.cwd(),
+        const projects = store.projects.list();
+        const owners = new Map(projects.flatMap(p => p.roots.map(root => [root.identity, p.id])));
+        json(200, { focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision,
+          directories:p.roots.map(root => root.directory)})),
+          tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
+          directory: process.cwd(),
           model: conversation.model, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
           activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
           messages: versions.decorate((versions.pending?.visible || Array.from(conversation.messages.values()))
@@ -349,7 +354,10 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "POST") {
         if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
         const body = await jsonBody(req);
-        if (url.pathname === "/api/chat" || url.pathname === "/api/chat/edit") {
+        if (url.pathname === "/api/projects/save") {
+          try { json(200, { id: store.projects.save(body) }); }
+          catch (error) { throw new HttpError(409, error.message); }
+        } else if (url.pathname === "/api/chat" || url.pathname === "/api/chat/edit") {
           const text = typeof body.text === "string" ? (url.pathname.endsWith("/edit") ? body.text : body.text.trim()) : "";
           if (!text.trim() || text.length > 24_000) throw new HttpError(400, "请输入一条不超过 24,000 字符的消息。");
           if (body.clientMessageId !== undefined && (typeof body.clientMessageId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(body.clientMessageId))) throw new HttpError(400, "发送编号无效。");

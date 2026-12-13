@@ -258,7 +258,7 @@ export class TaskStore {
     });
   }
 
-  createDraft(input, { expectedFocus } = {}) {
+  createDraft(input, { expectedFocus, draftOrigin } = {}) {
     return this.update(state => {
       const fields = draftFields(input);
       noDuplicate(state, fields);
@@ -268,6 +268,7 @@ export class TaskStore {
         status: "draft", priority: 0, createdAt: now, updatedAt: now,
         notes: [], evidence: [], report: null, reportHistory: [], run: null, activity: "等待讨论与发布",
       };
+      if (expectedFocus === null && draftOrigin) task.draftOrigin = {...draftOrigin, project:task.workspace.project};
       if (input.sources?.length) task.sources = saveSources(this.db, task.id, input.sources);
       state.tasks[task.id] = task;
       // Persist the draft even if its originating discussion has since changed.

@@ -382,6 +382,45 @@ test("resuming another project does not redirect subsequent Pi tools or the brow
   });
 });
 
+test("a draft recalls only the global request that created it, on its original branch and workspace", {timeout:90000}, async()=>{
+  await withRealPi(async({directory,open,provider})=>{
+    let app=await open();
+    const call=(name,args)=>({tool_calls:[{index:0,id:"call_"+name,type:"function",function:{name,arguments:JSON.stringify(args)}}]});
+    const send=async(text,expectedFocus,n)=>{
+      await checkedPost(app,"/api/chat",{text,expectedFocus,clientMessageId:"draft-origin-"+n},202);
+      return waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 "+n,"draft source "+n);
+    };
+    await send("另一件全局事务",null,1);
+    provider.replies.push(call("workbench_create",{title:"整理书目",directory,access:"read",objective:"读书目"}));
+    const request="为书目建立草稿，按作者拼音排序";
+    const created=await send(request,null,3);
+    const taskId=created.focus;
+    assert.ok(taskId);
+    const source=created.messages.find(m=>m.text===request);
+    assert.equal(source.discussion.kind,"global");
+    const recall=async state=>(await checkedPost(app,"/api/search",{branch:state.branch,project:"",query:"",taskId},200)).messages;
+    const hits=await recall(created);
+    assert.deepEqual(hits.map(h=>h.id),[source.id]);
+    assert.equal(hits[0].origin,true);
+    assert.ok((await app.close()).frontendStopped);
+    app=await open();
+    provider.replies.push(call("workbench_discussion",{}));
+    const after=await send("上次要求怎么排序？",taskId,5);
+    assert.deepEqual(provider.transcripts[3],[["user","上次要求怎么排序？"]]);
+    assert.deepEqual(JSON.parse(provider.lastTool).messages,hits);
+    const edited=await checkedPost(app,"/api/chat/edit",{messageId:source.id,text:"更正全局请求",clientMessageId:"draft-origin-edit"},202);
+    const fork=await waitForState(app,s=>!s.busy && s.messages.some(m=>m.id===edited.messageId),"draft source fork");
+    assert.deepEqual(await recall(fork),[]);
+    const original=fork.messages.find(m=>m.id===edited.messageId).versions.find(v=>v.id!==edited.versionId);
+    await checkedPost(app,"/api/chat/version",{messageId:edited.messageId,versionId:original.id},200);
+    const back=await waitForState(app,s=>s.messages.some(m=>m.id===source.id),"restore request");
+    assert.ok((await recall(back)).some(m=>m.origin));
+    const target=join(directory,"moved"); await mkdir(target);
+    await checkedPost(app,"/api/drafts/update",{id:taskId,expectedRevision:1,patch:{directory:target}},200);
+    assert.ok(!(await recall(back)).some(m=>m.origin));
+  });
+});
+
 test("real Pi saves a delayed draft without displacing the user's newer discussion", {timeout:60000}, async () => {
   await withRealPi(async ({runtime,directory,open,provider})=>{
     const {a,b}=focusTasks(runtime.home,directory);

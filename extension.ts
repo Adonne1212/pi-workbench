@@ -10,6 +10,7 @@ import { currentReport } from "./web/task-rules.js";
 import { inspectWorkspace } from "./workspace.mjs";
 import { recallDiscussion } from "./record-search.mjs";
 import { selectConversation } from "./conversation-context.mjs";
+import { userText } from "./rpc-stream.mjs";
 import { ChatReceipts } from "./chat-receipts.mjs";
 import { readHistory } from "./history.mjs";
 import { selectSources, sourceLabel } from "./paper-sources.mjs";
@@ -294,11 +295,21 @@ export default function workbench(pi: ExtensionAPI) {
     }),
     async execute(_call, params, _signal, _update, ctx) {
       const origin = expectedFocus;
+      // Reference only the initiating global request, never a neighbouring
+      // turn or a model-provided message id. Keep its original edit scope.
+      const entry = scope === "global" && origin === null
+        ? ctx.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "user") : undefined;
+      let draftOrigin;
+      if (entry?.type === "message" && entry.message.role === "user") {
+        const id = "user:" + entry.message.timestamp;
+        const request = receipts.globalRequest({id, text:userText(entry.message)}, ctx.sessionManager.getSessionFile());
+        if (request) draftOrigin = {id, request};
+      }
       const task = store.createDraft({
         ...params, sources: params.sourceIds?.length ? selectSources(params.sourceIds, ctx.sessionManager.getBranch()) : [],
         mode: params.access, workspace: inspectWorkspace(params.directory, params.access),
         selectedSkills: await resolveSkills(params.selectedSkillIds ?? []),
-      }, { expectedFocus: origin });
+      }, { expectedFocus: origin, draftOrigin });
       if (turnFocus !== undefined) turnFocus = expectedFocus = task.id;
       tick();
       return reply(detail(store.read().tasks[task.id]));

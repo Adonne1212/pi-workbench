@@ -26,7 +26,7 @@ export class ChatReceipts {
     const project = hasTasks ? "(" + projectQuery + "?)" : "NULL";
     this.insert = db.prepare("INSERT INTO chat_requests(id,body,expected,focus,session,start_offset,state,project) " +
       "VALUES(?,?,?,?,?,?,'pending'," + project + ")");
-    this.owners = db.prepare("SELECT focus,session,project FROM chat_requests WHERE message_id=? AND body=?");
+    this.owners = db.prepare("SELECT id,focus,session,project FROM chat_requests WHERE message_id=? AND body=?");
   }
 
   get(id) { return this.db.prepare("SELECT * FROM chat_requests WHERE id=?").get(id); }
@@ -91,6 +91,11 @@ export class ChatReceipts {
     const local = rows.filter(row => row.session === session);
     // Forks retain prefix messages whose receipts belong to the parent file.
     return local.length ? local : rows;
+  }
+
+  globalRequest(message, session) {
+    const rows = this.matching(message, session);
+    if (rows.length === 1 && rows[0].focus === null && rows[0].project === null) return rows[0].id;
   }
 
   discussionOf(message, session, tasks) {

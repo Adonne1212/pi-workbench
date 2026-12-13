@@ -35,6 +35,23 @@ function fixture(t) {
   };
 }
 
+test("draft provenance needs exactly one global receipt with matching text", t => {
+  const {receipts,session} = fixture(t);
+  const message = {id:"user:100",text:"整理草稿"};
+  const find = () => receipts.globalRequest(message,session);
+  assert.equal(find(),undefined);
+  for (const id of ["one","two"]) {
+    receipts.begin(id,message.text,null,null,session);
+    receipts.recordMessage(id,message);
+    assert.equal(find(),id === "one" ? id : undefined);
+    assert.equal(receipts.globalRequest({...message,text:"其他内容"},session),undefined);
+  }
+  const other = {...message,id:"user:101"};
+  receipts.begin("three",other.text,"task","task",session);
+  receipts.recordMessage("three",other);
+  assert.equal(receipts.globalRequest(other,session),undefined);
+});
+
 test("restart recovers a Pi user entry recorded before the web receipt was saved", async t => {
   const f = fixture(t);
   const text = "请核对之前的要求";

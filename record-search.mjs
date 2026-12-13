@@ -12,6 +12,17 @@ function snippet(text, query) {
   return (start ? "…" : "") + text.slice(start, end).replace(/\s+/gu, " ") + (end < text.length ? "…" : "");
 }
 
+// Both the web search and Pi recall follow the same reference. A global
+// creation request links only the user's text, never the rest of the turn.
+function discussionHits(task, tasks, receipts, session, user, hits) {
+  if (!user) return [];
+  if (receipts.discussionOf(user,session,tasks).taskId === task.id) return hits;
+  const origin = task.draftOrigin;
+  if (!origin?.request || origin.id !== user.id || origin.project !== task.workspace.project ||
+      receipts.globalRequest(user,session) !== origin.request) return [];
+  return hits.filter(hit => hit.id === user.id).map(hit => ({...hit,origin:true}));
+}
+
 // The extension already has the active branch in memory. Walk backwards
 // from the previous turn, ignoring summaries, tool output and hidden reasoning.
 export function recallDiscussion(branch, receipts, session, tasks, binding, keyword = "") {
@@ -36,9 +47,8 @@ export function recallDiscussion(branch, receipts, session, tasks, binding, keyw
       hits.push({id, role:m.role, at:m.timestamp, excerpt});
     }
     if (m.role !== "user") continue;
-    if (hits.length && Number.isFinite(m.timestamp) &&
-        receipts.discussionOf({id,text},session,tasks).taskId === task.id) {
-      messages.push(...hits.reverse());
+    if (hits.length && Number.isFinite(m.timestamp)) {
+      messages.push(...discussionHits(task,tasks,receipts,session,{id,text},hits).reverse());
       if (messages.length > max) break;
     }
     hits = [];
@@ -77,9 +87,9 @@ async function taskDiscussion(store, chat, taskId, query) {
   if (!Object.hasOwn(tasks,taskId) || isTaskHidden(task)) throw unavailable();
   const results = {branch:chat.branch, tasks:[], decisions:[], messages:[]};
   for await (const {user,hits} of matchingTurns(chat,query)) {
-    if (!user || chat.receipts.discussionOf(user,chat.sessionFile,tasks).taskId !== taskId) continue;
+    const selected = discussionHits(task,tasks,chat.receipts,chat.sessionFile,user,hits);
     // Recent turns first, but keep each question ahead of its replies.
-    results.messages.push(...hits.slice(0,limit-results.messages.length).reverse());
+    results.messages.push(...selected.slice(0,limit-results.messages.length).reverse());
     if (results.messages.length === limit) break;
   }
   const current = store.read().tasks[taskId];

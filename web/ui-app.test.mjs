@@ -82,7 +82,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       return {...json(200, state), headers:{get: () => stateValidator}};
     }
     if (url === '/api/search') return json(200, {branch:state.branch, tasks:[], decisions:[],
-      messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',taskId:task.id}]});
+      messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',origin:Boolean(body.taskId),taskId:task.id}]});
     if (url.startsWith('/api/chat/history?')) return json(200, {branch:state.branch, more:false,
       messages:[{id:'earlier-message', role:'user', at:0, text:'早期记录'}]});
     if (url === '/api/skills') return json(200, { skills });
@@ -191,6 +191,7 @@ test("brief and result recall use only their task, then desk search resets its s
   };
   const last=()=>f.requests.filter(r=>r.url==='/api/search').at(-1).body;
   await open(f.task.id);
+  assert.match(f.get('search-results').textContent,/建稿原话 · 全局讨论/);
   assert.equal(last().taskId,f.task.id); assert.equal(last().query,''); modal.close();
   await open('second'); assert.equal(last().taskId,'second');
   f.get('record-query').value='结论'; await f.get('search-form').requestSubmit();

@@ -65,6 +65,26 @@ export async function* lfLines(stream, maxBytes = 8 * 1024 * 1024, keepCR = fals
   if (buffer) yield !keepCR && buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
 }
 
+// Only fixed labels cross the HTTP boundary. Provider errors may include
+// endpoint URLs, credentials or request details.
+function failureLabel(reason) {
+  const text = typeof reason === "string" ? reason : "";
+  if (/\b(?:401|403)\b|unauthori|forbidden|authentication|invalid api key/i.test(text)) return "模型访问验证失败";
+  if (/\b429\b|rate limit|too many requests/i.test(text)) return "模型请求受限";
+  if (/context.{0,32}(?:overflow|length|window)|too many tokens/i.test(text)) return "输入超出模型上下文";
+  if (/\b5\d\d\b|service unavailable/i.test(text)) return "模型服务出错";
+  if (/connection|connect failed|fetch failed|network|timed? ?out|ECONN|ENOTFOUND|socket hang up/i.test(text)) return "模型连接失败或超时";
+  return "模型请求失败";
+}
+
+export function modelEvent(event) {
+  if (event.type === "auto_retry_start") return { status:"retrying" };
+  const message = event.message;
+  if (event.type !== "message_end" || message?.role !== "assistant") return;
+  if (message.stopReason === "error") return { status:"failed", reason:failureLabel(message.errorMessage) };
+  if (["stop","length","toolUse"].includes(message.stopReason)) return { status:"responded" };
+}
+
 export class MessageAccumulator {
   compacted = false;
   constructor(limit = 120) { this.limit = limit; this.messages = new Map(); this.partial = null; }
@@ -79,7 +99,7 @@ export class MessageAccumulator {
     if (onlyIfMissing && this.messages.has(id)) return;
     if (!text.trim() && !error) return;
     this.messages.set(id, { id, role: message.role, at: message.timestamp, error,
-      text: text || "Pi 请求失败，请查看当前运行的诊断信息。" });
+      text: error ? [text, failureLabel(message.errorMessage) + "。"].filter(Boolean).join("\n\n") : text });
     while (this.messages.size > this.limit) this.messages.delete(this.messages.keys().next().value);
   }
   handle(event) {

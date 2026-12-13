@@ -100,9 +100,14 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       return { content: JSON.stringify({ outcome: "ready", summary: "Changed predict.mjs using method.pdf p. 2",
         artifacts: ["predict.mjs"], checks: [{id:"AC-01",status:"PASS",evidence:"numeric target check"}] }) };
     }
+    let rejectModel = false;
     const server = createServer(async (req, res) => {
       try {
         let raw = ""; for await (const chunk of req) raw += chunk;
+        if (rejectModel) {
+          res.writeHead(401, {"Content-Type":"application/json"});
+          return res.end(JSON.stringify({error:{message:"Unauthorized secret-diagnostic-example"}}));
+        }
         const request = JSON.parse(raw), delta = answer(request);
         const event = (part, reason) => JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: request.model,
           choices: [{ index: 0, delta: part, finish_reason: reason }] });
@@ -140,7 +145,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       let draft = (await waitFor(s => !s.busy && s.tasks[0]?.status === "draft")).tasks[0];
       assert.deepEqual(draft.sources.map(s => s.id), [id]);
       assert.equal((await post("/api/chat",{text:historyMarker,expectedFocus:draft.id,clientMessageId:"record-history-marker"})).status,202);
-      await waitFor(s => !s.busy && s.messages.some(message => message.text === "收到项目记录"));
+      assert.equal((await waitFor(s => !s.busy && s.messages.some(message => message.text === "收到项目记录"))).modelResponse.status, "responded");
       const search = async (query,project="") => {
         const {branch} = await waitFor(s=>!s.busy);
         const res = await post("/api/search",{query,project,branch});
@@ -232,6 +237,13 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.equal(response.handled, true);
       assert.match(response.feedback, /已结项/);
       assert.deepEqual(await (await post("/api/chat", shortcut)).json(), response);
+      assert.equal((await waitFor(s=>!s.busy)).modelResponse.status, "unknown", "restart and local shortcut are not provider evidence");
+      rejectModel = true;
+      assert.equal((await post("/api/chat",{text:"请说明当前项目的研究目标",expectedFocus:task.id,clientMessageId:"simulate-model-error"})).status,202);
+      const failed = await waitFor(s=>!s.busy && s.modelResponse.status==="failed");
+      assert.equal(failed.connection, "online");
+      assert.equal(failed.modelResponse.reason, "模型访问验证失败");
+      assert.doesNotMatch(JSON.stringify(failed), /secret-diagnostic-example/);
     } finally {
       if (app) await app.close();
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

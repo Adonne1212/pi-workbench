@@ -446,12 +446,22 @@ byId("project-form").addEventListener("submit", async event => {
 });
 
 const decisions = createDecisionView({ el, button, disclosure, date, post, refresh, openTask, byId });
+function connectionSummary() {
+  if (connectionLost) return ["已断开", "浏览器无法连接工作台"];
+  if (state.connection !== "online") return state.connection === "starting"
+    ? ["正在连接", "正在启动本机 Pi"] : ["已断开", "本机 Pi 已断开"];
+  const response = state.modelResponse;
+  if (response?.status === "retrying") return ["Pi 已连接", "正在重试模型请求"];
+  if (response?.status === "failed") return ["Pi 已连接", "上次请求 · " + response.reason];
+  return ["Pi 已连接", response?.status === "responded" ? "上次请求已收到模型响应" : "本次启动后尚未验证模型"];
+}
+
 function renderOverview() {
   if (view !== "overview") return;
   const project = renderProjectMenu();
   const {needs, active, done, outside, held, hints, groups} = deskPlan(state.tasks, state.projects, project?.id);
   const tasks = [...needs, ...active, ...done];
-  const key = JSON.stringify([project, state.connection, state.focus, outside, held?.id, held?.title,
+  const key = JSON.stringify([project, connectionSummary(), state.focus, outside, held?.id, held?.title,
     state.projects?.map(p => [p.id,p.name]), tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,stopHeld(t),
       t.branchBlocked,t.projectId,projectName(t),t.priority,t.createdAt,hints.get(t.id)])]);
   if (key === overviewKey) return; overviewKey = key;
@@ -467,7 +477,8 @@ function renderOverview() {
     jump.append(el("span","",label + " · " + (lead.title || "未命名草稿") + " ↗"), el("span","desk-hint",hints.get(lead.id)));
     title.append(jump);
   }
-  edition.append(el("span", "desk-edition-label", "工作台状态"), el("strong", "", state.connection === "online" ? "已连接" : state.connection === "starting" ? "连接中" : "已断开"), el("span", "", state.connection === "online" ? "依据当前任务记录" : "记录可能不是最新状态"));
+  const [label, detail] = connectionSummary();
+  edition.append(el("span", "desk-edition-label", "工作台状态"), el("strong", "", label), el("span", "", detail));
   header.append(title, edition); root.append(header);
   const counts = el("div", "desk-counts");
   for (const [n,label,sub] of [[needs.length,"需要你处理","草稿、审核、暂停与异常"],[active.length,"进行中","排队或执行"],[done.length,"已完成","已确认结项"]]) {
@@ -1766,7 +1777,7 @@ function renderComposer() {
   ui.send.disabled = !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
   ui.send.hidden = Boolean(state.busy); ui.stop.hidden = !state.busy;
   ui.activity.hidden = !(state.busy || sending || state.compaction);
-  ui["activity-label"].textContent = (state.busy && state.activity) || state.compaction?.message || "正在发送";
+  ui["activity-label"].textContent = (state.busy && state.modelResponse?.status === "retrying" && "正在重试模型请求") || (state.busy && state.activity) || state.compaction?.message || "正在发送";
   byId("compact-retry").hidden = state.busy || sending || state.connection !== "online" || !["failed", "cancelled"].includes(state.compaction?.phase);
   ui["correction-banner"].hidden = !correction; ui["correction-label"].textContent = correction ? "正在更正此前消息 · 将保留原记录" : "";
   ui["restore-draft"].hidden = !composerBackup;
@@ -1782,8 +1793,11 @@ function renderComposer() {
 }
 function render() {
   labelsByRoot = projectLabels(state.tasks);
-  ui.connection.dataset.state = state.connection; ui["connection-label"].textContent = state.connection === "online" ? "已连接" : state.connection === "starting" ? "正在连接" : "已断开";
-  ui.connection.title = state.model ? "当前模型：" + state.model : "本机 Pi 连接";
+  const [label, detail] = connectionSummary();
+  const warn = state.connection === "online" && ["retrying","failed"].includes(state.modelResponse?.status);
+  ui.connection.dataset.state = warn ? "warning" : state.connection;
+  ui["connection-label"].textContent = warn ? label + " · " + detail : label;
+  ui.connection.title = [state.model, detail].filter(Boolean).join(" · ");
   ui["project-dir"].textContent = folder(state.directory); ui["project-dir"].title = state.directory || "";
   layout(); renderSidebar(); renderTimeline(); renderTask(); renderOverview(); renderComposer();
 }

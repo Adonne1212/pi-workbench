@@ -13,6 +13,29 @@ function fakeChild() {
   return { child, commands, reply };
 }
 
+test("only live assistant outcomes change model feedback and retries settle independently of Pi", async () => {
+  const f = fakeChild(), chat = new PiConversation(f.child,"fixture");
+  try {
+    f.reply(f.commands[0],{});
+    f.reply(f.commands[1],{messages:[{role:"assistant", timestamp:1, stopReason:"stop", content:"旧回复"}]});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(chat.modelResponse.status,"unknown");
+    const end = (stopReason,errorMessage) => chat.handle({type:"message_end",message:{role:"assistant",timestamp:2,content:"部分回复",stopReason,errorMessage}});
+    end("error","ECONNRESET private diagnostic");
+    assert.equal(chat.connection,"online");
+    assert.equal(chat.messages.get("assistant:2").text,"部分回复\n\n模型连接失败或超时。");
+    chat.handle({type:"auto_retry_start"});
+    assert.equal(chat.modelResponse.status,"retrying");
+    end("aborted");
+    chat.handle({type:"agent_settled"});
+    assert.deepEqual(chat.modelResponse,{status:"failed",reason:"模型连接失败或超时"});
+    chat.handle({type:"auto_retry_start"});
+    end("stop");
+    chat.handle({type:"agent_settled"});
+    assert.equal(chat.modelResponse.status,"responded");
+  } finally { chat.disconnect(); chat.reader.close(); f.child.stdout.destroy(); f.child.stderr.destroy(); f.child.stdin.destroy(); }
+});
+
 test("a late initialization snapshot cannot turn a settled conversation busy or overwrite live text", async () => {
   const f = fakeChild(); const chat = new PiConversation(f.child, "fixture");
   try {

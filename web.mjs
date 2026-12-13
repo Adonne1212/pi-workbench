@@ -8,7 +8,7 @@ import { startWorkbench, workbenchRuntime } from "./runtime.mjs";
 import { TaskStore, reviewToken, isTaskHidden, visibilityVersion } from "./store.mjs";
 import { inspectDelivery, deliverDocument, recoveryOptions, recoverTask } from "./handoff.mjs";
 import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
-import { createJsonLineReader, MessageAccumulator } from "./rpc-stream.mjs";
+import { createJsonLineReader, MessageAccumulator, modelEvent } from "./rpc-stream.mjs";
 import { selectSources, sourceLabel } from "./paper-sources.mjs";
 import { servePaperSource } from "./paper-view.mjs";
 import { serveArtifact } from "./artifacts.mjs";
@@ -38,6 +38,8 @@ class HttpError extends Error {
 }
 
 export class PiConversation {
+  modelResponse = { status:"unknown" };
+  lastModelResponse = this.modelResponse;
   connection = "starting";
   accumulator = new MessageAccumulator();
   busy = false;
@@ -128,6 +130,14 @@ export class PiConversation {
   }
 
   handle(event) {
+    // History hydration and RPC acknowledgements are not model responses.
+    const observed = modelEvent(event);
+    if (observed) {
+      this.modelResponse = observed;
+      if (observed.status !== "retrying") this.lastModelResponse = observed;
+    } else if (event.type === "agent_settled" && this.modelResponse.status === "retrying") {
+      this.modelResponse = this.lastModelResponse;
+    }
     const update = compactionUpdate(this.compaction, event);
     if (update) {
       this.setCompaction(update);
@@ -354,7 +364,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
         const live = {
           branch: versions.pending?.branch ?? conversation.branch,
           directory: process.cwd(),
-          model: conversation.model, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
+          model: conversation.model, modelResponse: conversation.modelResponse, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
           activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
           voice: voiceState,
         };

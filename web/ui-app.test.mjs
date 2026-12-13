@@ -121,6 +121,20 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
 }
 
+test('model failure, retry and recovery update the desk without task changes or a false disconnect', async () => {
+  const f=fixture(); await f.settle(); await f.get('overview-tab').click();
+  const desk=()=>f.get('overview-body').querySelectorAll('.desk-edition')[0].textContent;
+  assert.match(desk(),/尚未验证模型/);
+  f.state.modelResponse={status:'failed',reason:'模型连接失败或超时'}; await f.poll();
+  assert.match(desk(),/模型连接失败或超时/);
+  assert.equal(f.get('connection').dataset.state,'warning');
+  f.state.modelResponse={status:'retrying'}; await f.poll();
+  assert.match(desk(),/重试模型请求/);
+  f.state.modelResponse={status:'responded'}; await f.poll();
+  assert.match(desk(),/上次请求已收到模型响应/);
+  assert.equal(f.get('connection').dataset.state,'online');
+});
+
 test('unchanged polls skip rendering, schedule another poll and recover after disconnect', async () => {
   const f = fixture();
   await f.settle();
@@ -133,14 +147,14 @@ test('unchanged polls skip rendering, schedule another poll and recover after di
   assert.equal(label.textContent, '检查重绘');
   f.setValidator('"b"');
   await f.poll();
-  assert.equal(label.textContent, '已连接');
+  assert.equal(label.textContent, 'Pi 已连接');
   f.setStateFailure(true);
   await f.poll();
   assert.equal(label.textContent, '已断开');
   f.setStateFailure(false);
   await f.poll();
   assert.equal(f.requests.filter(r => r.url === '/api/state').at(-1).validator, undefined);
-  assert.equal(label.textContent, '已连接');
+  assert.equal(label.textContent, 'Pi 已连接');
 });
 
 test('paging keeps the live window, preserves earlier text across polls and resets at a fork', async () => {

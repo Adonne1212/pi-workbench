@@ -101,7 +101,7 @@ svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColo
 .connection { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .connection-dot { width: 6px; height: 6px; margin: 0 5px; flex-shrink: 0; border-radius: 50%; background: #b1a99c; }
 .connection[data-state="online"] .connection-dot { background: #5b846c; box-shadow: 0 0 0 3px #e4eee7; }
-.connection[data-state="offline"] .connection-dot { background: #ad7146; box-shadow: 0 0 0 3px #f5eadd; }
+.connection[data-state="warning"] .connection-dot, .connection[data-state="offline"] .connection-dot { background: #ad7146; box-shadow: 0 0 0 3px #f5eadd; }
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--page); outline: none; }
 .pane-header { min-height: 78px; flex-shrink: 0; padding: 13px 34px; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .pane-context { flex: 1; min-width: 0; display: grid; gap: 5px; }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -218,6 +218,54 @@ test("an edit forks the real Pi context before the selected turn and persists th
 
 // Keep the execution slot occupied so a wrongly resumed fixture task is observable
 // as queued without starting a detached worker during the failing test.
+test("real Pi pages beyond memory, excludes siblings and forks an archived user turn", { timeout: 90000 }, async () => {
+  await withRealPi(async ({ runtime, open, provider }) => {
+    let app = await open();
+    await checkedPost(app, "/api/chat", { text:"开头", clientMessageId:"history-first" }, 202);
+    await waitForState(app, s => !s.busy && s.messages.length === 2, "seed");
+    assert.ok((await app.close()).frontendStopped);
+    const dir = join(runtime.home, "main-session");
+    const file = join(dir, (await readdir(dir)).find(name => name.endsWith(".jsonl")));
+    const entries = (await readFile(file, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line));
+    const pair = ["user", "assistant"].map(role => entries.find(e => e.type === "message" && e.message.role === role));
+    const at = Date.now();
+    let parentId = entries.at(-1).id;
+    for (let i = 0; i < 170; i++) {
+      const entry = structuredClone(pair[i % 2]);
+      entry.id = (10000000 + i).toString();
+      entry.parentId = parentId;
+      entry.message.timestamp = at + i;
+      entry.message.content = [{type:"text", text:"记录 " + i}];
+      if (i === 12) entries.push({...entry, id:"discard1",message:{...entry.message,timestamp:at-1,content:"旁支"}});
+      entries.push(entry);
+      parentId = entry.id;
+    }
+    await writeFile(file, entries.map(e => JSON.stringify(e)).join("\n") + "\n");
+    app = await open();
+    const live = await waitForState(app, s => s.messages.length === 100, "long transcript");
+    assert.equal(live.more,true);
+    const url = (branch,id) => app.origin + "/api/chat/history?branch=" + branch + "&before=" + id;
+    const first = await fetch(url(live.branch,live.messages[0].id)).then(r=>r.json());
+    assert.equal(first.messages.length,50);
+    assert.equal(first.more,true);
+    const last = await fetch(url(live.branch,first.messages[0].id)).then(r=>r.json());
+    assert.equal(last.more,false);
+    const all = [...last.messages,...first.messages,...live.messages];
+    assert.deepEqual(all.slice(2).map(m=>m.text),Array.from({length:170},(_,i)=>"记录 " + i));
+    assert.equal((await fetch(url(live.branch,"user:" + (at-1)))).status,409);
+    const edit = await checkedPost(app,"/api/chat/edit",{messageId:all[2].id,text:"重写",clientMessageId:"history-edit-early"},202);
+    const fork = await waitForState(app, s=>!s.busy && s.messages.at(-1)?.text === "回执 2","early fork");
+    assert.deepEqual(provider.transcripts[1],[["user","开头"],["assistant","回执 1"],["user","重写"]]);
+    assert.equal((await fetch(url(live.branch,live.messages[0].id))).status,409);
+    const versionId = fork.messages[2].versions.find(v=>v.id !== edit.versionId).id;
+    await checkedPost(app,"/api/chat/version",{messageId:edit.messageId,versionId},200);
+    const restored = await waitForState(app,s=>s.messages.length === 100,"restored");
+    assert.deepEqual(restored.messages,live.messages);
+    const older = await fetch(url(restored.branch,first.messages[0].id)).then(r=>r.json());
+    assert.equal(older.messages[2].versions.length,2);
+  });
+});
+
 function focusTasks(home, directory, other = directory) {
   const store = new TaskStore(home);
   try {

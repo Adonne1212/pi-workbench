@@ -114,6 +114,7 @@ svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColo
 .notice { flex-shrink: 0; padding: 13px 34px; margin: 0; border-bottom: 1px solid #e9ddc5; background: #fcf7ed; color: #735629; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
 .chat-panel { flex: 1; min-height: 0; min-width: 0; position: relative; display: flex; flex-direction: column; }
 .conversation { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-behavior: auto; scrollbar-width: thin; scrollbar-color: #ded8cd transparent; }
+.conversation .earlier:not([hidden]) { display: block; margin: 18px auto 0; min-height: 36px; }
 .timeline { width: 100%; max-width: 884px; margin: 0 auto; padding: 37px 32px 38px; }
 .chat-item { min-width: 0; }
 .chat-item + .chat-item { margin-top: 34px; }

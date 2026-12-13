@@ -5,7 +5,7 @@ const ui = Object.fromEntries([
   "connection", "connection-label", "workspace", "show-tasks", "hide-tasks", "sidebar", "task-count", "new-task",
   "composer-owner-hint", "workspace-title", "main-workspace", "task-search", "reading-toggle", "margin-notes", "overview-tab", "overview-panel", "overview-body",
   "task-list", "filter-all", "filter-attention", "filter-hidden", "attention-count", "project-dir", "chat-tab", "task-tab",
-  "chat-panel", "task-panel", "pane-hint", "detail-body", "scrim", "conversation", "timeline", "new-messages",
+  "chat-panel", "task-panel", "pane-hint", "detail-body", "scrim", "conversation", "timeline", "earlier", "new-messages",
   "composer", "prompt", "composer-caption", "new-submission", "send", "stop", "notice", "notice-message", "notice-close", "notice-action", "activity", "activity-label",
   "correction-banner", "correction-label", "cancel-correction", "restore-draft", "message-edits-return", "voice-button", "voice-cancel",
   "voice-status", "voice-help", "voice-help-message", "voice-help-toggle", "voice-help-close", "voice-recheck", "transcript-pending", "insert-transcript", "discard-transcript",
@@ -630,8 +630,21 @@ async function switchMessageVersion(message, versionId, node) {
     const result = await post("/api/chat/version", { messageId: message.id, versionId });
     nextId = result.messageId || message.id;
     anchorVersionChange({ messageId: nextId }, node);
+    const anchor = versionAnchor;
     if (editingMessageId) { editingMessageId = null; inlineEditor = null; saveMessageEdits(); }
     await refresh();
+    if (!state.messages.some(m => m.id === nextId) && state.more) {
+      const branch = state.branch;
+      while (state.more && state.branch === branch && !state.messages.some(m => m.id === nextId)) {
+        const before = state.messages[0]?.id;
+        await loadEarlier();
+        if (state.messages[0]?.id === before) break;
+      }
+      if (state.branch === branch && state.messages.some(m => m.id === nextId)) {
+        versionAnchor = anchor;
+        renderTimeline();
+      }
+    }
   } catch (error) { showNotice(error.message); }
   finally {
     switchingVersion = false; renderComposer();
@@ -726,7 +739,50 @@ function reportCard(task) {
   }
   node.append(button("text-button", "查看结果与证据 ↗", () => openTask(task))); return node;
 }
+let loadingEarlier = false, expandedHistory = false;
+function mergeWindow(next) {
+  if (expandedHistory && next.branch && next.branch === state.branch) {
+    const overlap = state.messages.findIndex(m => m.id === next.messages[0]?.id);
+    if (overlap >= 0) {
+      next.messages = [...state.messages.slice(0, overlap), ...next.messages];
+      next.more = state.more;
+      return;
+    }
+  }
+  expandedHistory = false;
+}
+
+ui.earlier.onclick = loadEarlier;
+async function loadEarlier() {
+  if (loadingEarlier || !state.more || !state.messages.length) return;
+  const branch = state.branch, before = state.messages[0].id;
+  loadingEarlier = true;
+  ui.earlier.disabled = true;
+  ui.earlier.textContent = "正在读取…";
+  try {
+    const response = await fetch("/api/chat/history?branch=" + encodeURIComponent(branch) + "&before=" + encodeURIComponent(before));
+    const page = await response.json();
+    if (state.branch !== branch || state.messages[0]?.id !== before) return;
+    if (!response.ok || page.branch !== branch) throw new Error(page.error || "暂时无法读取更早的对话。");
+    const anchor = timelineRows.get("msg:" + before)?.node;
+    const top = anchor?.getBoundingClientRect?.().top;
+    const unread = ui["new-messages"].hidden;
+    state.messages = [...page.messages, ...state.messages];
+    state.more = page.more;
+    expandedHistory = true;
+    renderTimeline();
+    if (Number.isFinite(top)) ui.conversation.scrollTop += anchor.getBoundingClientRect().top - top;
+    ui["new-messages"].hidden = unread;
+  } catch (error) {
+    if (state.branch === branch) showNotice(error.message || "读取失败，请重试。");
+  } finally {
+    loadingEarlier = false;
+    ui.earlier.disabled = false;
+    ui.earlier.textContent = "查看更早的对话 ↑";
+  }
+}
 function renderTimeline() {
+  ui.earlier.hidden = !state.more || !state.messages.length;
   const reports = state.tasks.filter(t => currentReport(t)?.summary).sort((a, b) => b.report.at - a.report.at).slice(0, 12);
   const reportKey = t => [t.id, t.title, t.status, t.report.at, t.report.runId, t.report.summary, t.report.artifacts, t.run?.stopUnconfirmed, t.stopping];
   const dataKey = JSON.stringify([state.messages, reports.map(reportKey)]);
@@ -1687,6 +1743,7 @@ async function refresh(poll = false) {
     if (!response.ok) throw new Error("offline");
     const next = await response.json(); if (sequence !== refreshSequence) return;
     stateTag = response.headers?.get("etag") ?? null;
+    mergeWindow(next);
     state = { ...next, tasks: next.tasks || [], messages: next.messages || [] }; focusLoaded = true; syncVoice(next.voice);
     if (connectionLost && noticeKind === "connection") showNotice(); connectionLost = false;
   } catch { if (sequence !== refreshSequence) return; connectionLost = true; state.connection = "offline"; if (ui.notice.hidden || !noticeKind || noticeKind === "connection") showNotice("工作台连接已断开。当前输入已保留，请确认本机服务仍在运行。", "connection", { passive: true }); }

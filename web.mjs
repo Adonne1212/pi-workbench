@@ -18,6 +18,7 @@ import { recheckStopped } from "./stop-recovery.mjs";
 import { VoiceBridge } from "./voice.mjs";
 import { workerReport } from "./prompt.mjs";
 import { ChatReceipts } from "./chat-receipts.mjs";
+import { readEarlier, transcript } from "./chat-history.mjs";
 import { ChatVersions } from "./chat-versions.mjs";
 
 const assets = new Map([
@@ -63,7 +64,9 @@ export class PiConversation {
     child.on("error", () => this.disconnect());
     child.on("close", () => this.disconnect());
     const initialSettled = this.settledCount;
-    Promise.all([this.request("get_state"), this.request("get_messages")]).then(async ([state, transcript]) => {
+    const startup = this.request("get_state");
+    const snapshot = store ? startup.then(state => transcript(this, state.sessionFile, this.accumulator)) : this.request("get_messages");
+    Promise.all([startup, snapshot]).then(async ([state, transcript]) => {
       if (this.connection === "offline") return;
       for (const message of transcript.messages ?? []) this.accumulator.record(message, false, true);
       await this.receipts?.recover(state.sessionFile);
@@ -83,6 +86,7 @@ export class PiConversation {
   get messages() { return this.accumulator.messages; }
 
   selectSession(file) {
+    this.branch = randomUUID();
     this.sessionFile = file;
     this.compaction = file && this.db ? this.db.prepare("SELECT phase,message FROM compaction_feedback WHERE session=?").get(file) ?? null : null;
     if (this.compaction?.phase === "running") this.compaction = { phase: "cancelled", message: "上次整理的结果尚未确认，可重新整理当前会话" };
@@ -336,9 +340,17 @@ export async function openWebWorkbench(runtime, port = 4173) {
         res.end(readFileSync(new URL("./web/" + file, import.meta.url)));
       } else if (req.method === "GET" && url.pathname === "/api/projects/decisions") {
         json(200, store.decisions.history(url.searchParams.get("project")));
+      } else if (req.method === "GET" && url.pathname === "/api/chat/history") {
+        const branch = url.searchParams.get("branch");
+        const current = () => branch && branch === conversation.branch && !versions.pending;
+        if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重试。");
+        const page = await readEarlier(conversation, url.searchParams.get("before"));
+        if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重试。");
+        json(200, { branch, more: page.more, messages: versions.decorate(page.messages) });
       } else if (req.method === "GET" && url.pathname === "/api/state") {
         const voiceState = await voice.status();
         const live = {
+          branch: versions.pending?.branch ?? conversation.branch,
           directory: process.cwd(),
           model: conversation.model, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
           activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
@@ -362,6 +374,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
         json(200, { ...live, focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision, decisionVersion:p.decisionVersion,
           directories:p.roots.map(root => root.directory)})),
           tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
+          more: Boolean(conversation.sessionFile && (records.length > 100 || conversation.accumulator.compacted)),
           messages: versions.decorate(records.slice().sort((a, b) => a.at - b.at).slice(-100)) });
         previous = { key, records, tag };
       } else if (req.method === "GET" && /^\/api\/tasks\/[\w-]+\/sources\/[\w-]+\/(excerpt|pdf)$/.test(url.pathname)) {

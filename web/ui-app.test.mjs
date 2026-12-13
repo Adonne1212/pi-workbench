@@ -81,6 +81,8 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       if (requests.at(-1).validator === stateValidator) return {status:304, ok:false};
       return {...json(200, state), headers:{get: () => stateValidator}};
     }
+    if (url.startsWith('/api/chat/history?')) return json(200, {branch:state.branch, more:false,
+      messages:[{id:'earlier-message', role:'user', at:0, text:'早期记录'}]});
     if (url === '/api/skills') return json(200, { skills });
     if (url === '/api/voice/status') return failVoiceStatus ? json(503, {error: '语音状态暂时不可用'}) : json(200, state.voice);
     if (url === '/api/chat/version') { const msg=state.messages.find(m => m.id === body.messageId); msg.versionId=body.versionId; return json(200, {ok:true}); }
@@ -137,6 +139,27 @@ test('unchanged polls skip rendering, schedule another poll and recover after di
   await f.poll();
   assert.equal(f.requests.filter(r => r.url === '/api/state').at(-1).validator, undefined);
   assert.equal(label.textContent, '已连接');
+});
+
+test('paging keeps the live window, preserves earlier text across polls and resets at a fork', async () => {
+  const f = fixture();
+  await f.settle();
+  f.state.branch = 'first';
+  f.state.more = true;
+  await f.poll();
+  const button = f.get('earlier');
+  assert.equal(button.hidden, false);
+  await button.click();
+  assert.equal(button.hidden, true);
+  const ids = () => f.get('timeline').children.map(n => n.dataset.messageId);
+  assert.deepEqual(ids(), ['earlier-message','user-one']);
+  f.state.messages.push({id:'reply',role:'assistant',at:2,text:'最新回复'});
+  await f.poll();
+  assert.deepEqual(ids(), ['earlier-message','user-one','reply']);
+  f.state.branch = 'second';
+  f.state.more = false;
+  await f.poll();
+  assert.deepEqual(ids(), ['user-one','reply']);
 });
 
 const editDraft = async f => {

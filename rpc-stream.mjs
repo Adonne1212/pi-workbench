@@ -46,7 +46,7 @@ export function createJsonLineReader(stream, onRecord, onError = () => {}, { max
   return { close };
 }
 
-export async function* lfLines(stream, maxBytes = 8 * 1024 * 1024) {
+export async function* lfLines(stream, maxBytes = 8 * 1024 * 1024, keepCR = false) {
   const decoder = new StringDecoder("utf8");
   let buffer = "";
   for await (const chunk of stream) {
@@ -55,19 +55,21 @@ export async function* lfLines(stream, maxBytes = 8 * 1024 * 1024) {
     while ((index = buffer.indexOf("\n")) >= 0) {
       let value = buffer.slice(0, index); buffer = buffer.slice(index + 1);
       if (Buffer.byteLength(value, "utf8") > maxBytes) throw new Error("History record exceeded the size limit.");
-      if (value.endsWith("\r")) value = value.slice(0, -1);
+      if (!keepCR && value.endsWith("\r")) value = value.slice(0, -1);
       yield value;
     }
     if (Buffer.byteLength(buffer, "utf8") > maxBytes) throw new Error("History record exceeded the size limit.");
   }
   buffer += decoder.end();
   if (Buffer.byteLength(buffer, "utf8") > maxBytes) throw new Error("History record exceeded the size limit.");
-  if (buffer) yield buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
+  if (buffer) yield !keepCR && buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
 }
 
 export class MessageAccumulator {
+  compacted = false;
   constructor(limit = 120) { this.limit = limit; this.messages = new Map(); this.partial = null; }
   record(message, terminal = false, onlyIfMissing = false) {
+    if (message?.role === "compactionSummary") this.compacted = true;
     if (!["user", "assistant"].includes(message?.role) || !Number.isFinite(message.timestamp)) return;
     const content = message.content;
     const text = typeof content === "string" ? content : Array.isArray(content)

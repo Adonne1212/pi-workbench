@@ -1,3 +1,4 @@
+import { readEarlier, transcript } from "./chat-history.mjs";
 import { isResumeShortcut } from "./prompt.mjs";
 import { randomUUID } from "node:crypto";
 import { existsSync, createReadStream, statSync } from "node:fs";
@@ -96,8 +97,8 @@ export class ChatVersions {
 
   async reloadTranscript(chat, file) {
     await chat.receipts?.recover(file);
-    const { messages } = await chat.request("get_messages");
     const next = new MessageAccumulator();
+    const { messages } = await transcript(chat, file, next);
     for (const message of messages) next.record(message, true);
     chat.accumulator = next;
     chat.selectSession(file);
@@ -108,7 +109,7 @@ export class ChatVersions {
     if (this.pending || chat.busy || chat.connection !== "online") throw conflict("请等待当前回复结束再切换对话版本。");
     const visible = Array.from(chat.messages.values());
     const promise = fn().finally(() => { this.pending = null; });
-    this.pending = { key, promise, visible };
+    this.pending = { key, promise, visible, branch: chat.branch };
     return promise;
   }
 
@@ -145,7 +146,7 @@ export class ChatVersions {
   }
 
   async fork(chat, target, text, requestId) {
-    const message = chat.messages.get(target);
+    const message = chat.messages.get(target) ?? await readEarlier(chat, target, { targetOnly: true });
     if (message?.role !== "user") throw conflict("这条消息不在当前对话中，请刷新后重试。");
     if (isResumeShortcut(text)) throw conflict("“继续”会操作任务，请从主输入框发送。");
     if (text.startsWith("/")) {
@@ -210,7 +211,7 @@ export class ChatVersions {
 
   switch(chat, target, id) {
     return this.run(chat, JSON.stringify(["switch", target, id]), async () => {
-      if (!chat.messages.has(target)) throw conflict("当前对话版本已经变化，请刷新后重试。");
+      if (!chat.messages.has(target)) await readEarlier(chat, target, { targetOnly: true });
       const source = await this.currentFile(chat);
       const row = this.db.prepare(`SELECT v.* FROM chat_versions v JOIN chat_versions old ON old.family=v.family
         WHERE old.message_id=? AND v.id=? AND v.message_id IS NOT NULL`).get(target, id);

@@ -59,6 +59,17 @@ test('draft normalization keeps scope and selected skill identity, without flatt
   assert.equal(fieldsFromTask(null, '/project').directory, '/project');
 });
 
+test("editing a title keeps multiline criteria and verification commands intact",()=>{
+  const task={checks:["first &&\nsecond"],acceptance:["第一行\n补充条件","另一个条件"]};
+  const fields=fieldsFromTask(task);
+  fields.title="改标题";
+  const saved=draftPayload(fields,task);
+  assert.deepEqual(saved.checks,task.checks);
+  assert.deepEqual(saved.acceptance,task.acceptance);
+  fields.checks="new\nnext";
+  assert.deepEqual(draftPayload(fields,task).checks,["new","next"]);
+});
+
 test('voice text appends to a draft and never replaces existing prose', () => {
   assert.equal(combineTranscript('原有文字', ' 转写内容 '), '原有文字\n转写内容');
   assert.equal(combineTranscript('原有文字\n', '转写'), '原有文字\n转写');

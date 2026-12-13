@@ -973,9 +973,11 @@ function renderTimeline() {
 function section(title, ...content) { const node = el("section", "detail-section"); node.append(el("h3", "", title), ...content); return node; }
 function disclosure(title, ...content) { const node = el("details", "detail-section disclosure"); node.append(el("summary", "", title), ...content); return node; }
 function plainList(items, ordered = false) { const list = el(ordered ? "ol" : "ul", "plain-list"); for (const item of items || []) list.append(el("li", "", typeof item === "string" ? item : JSON.stringify(item))); return list; }
-function formField(id, title, value, { rows = 3, maxLength = 8000, placeholder = "", single = false } = {}) {
+function formField(id, title, value, { rows = 3, maxLength, placeholder = "", single = false } = {}) {
   const wrapper = el("div", "field"), label = el("label", "", title), input = el(single ? "input" : "textarea");
-  label.htmlFor = id; input.id = id; input.value = value ?? ""; input.maxLength = maxLength; input.placeholder = placeholder;
+  label.htmlFor = id; input.id = id; input.value = value ?? ""; input.placeholder = placeholder;
+  // List fields validate each item. A total maxlength silently clips pasted text.
+  if (maxLength !== undefined) input.maxLength = maxLength;
   if (single) input.type = "text"; else input.rows = rows;
   wrapper.append(label, input);
   if (id.startsWith("draft-")) {
@@ -994,13 +996,14 @@ function recordFor(task) {
     for (const key of Object.keys(base)) {
       if (key === "sourceIds" && Array.isArray(saved.fields[key])) record.fields[key] = base.sourceIds.filter(id => saved.fields[key].includes(id));
       else if (key === "selectedSkills" && Array.isArray(saved.fields[key])) record.fields[key] = saved.fields[key].filter(item => item && typeof item.id === "string");
-      else if (typeof saved.fields[key] === "string") record.fields[key] = saved.fields[key].slice(0, key === "objective" ? 8000 : 12000);
+      else if (typeof base[key] === "string" && typeof saved.fields[key] === "string") record.fields[key] = saved.fields[key];
     }
     record.revision = Number.isInteger(saved.revision) ? saved.revision : record.revision; record.dirty = true;
   }
   draftRecords.set(id, record); return record;
 }
 function persistDraft(record) { if (!saveLocal("pi-workbench:draft:" + record.id, { fields: record.fields, revision: record.revision, dirty: record.dirty })) showNotice("当前表单仍保留，浏览器暂时无法保存本地草稿。", "storage"); }
+function draftBase(record) { return state.tasks.find(t => t.id === record.id && t.revision === record.revision); }
 function draftIsStale(record) { const task = state.tasks.find(t => t.id === record.id); return Boolean(task && task.revision !== record.revision); }
 function draftIssueTargets(message) {
   if (message.startsWith("只读任务")) return ["checks", "mode"];
@@ -1046,7 +1049,7 @@ function renderDraftRequirements(record, missing, stale) {
 }
 function refreshDraftReadiness() {
   if (!draftUI) return;
-  const record = draftUI.record, missing = missingDraftFields(record.fields), stale = draftIsStale(record);
+  const record = draftUI.record, missing = missingDraftFields(record.fields, draftBase(record)), stale = draftIsStale(record);
   if (catalogLoaded && record.fields.selectedSkills.some(item => !catalog.some(current => current.id === item.id && current.available !== false))) missing.push("移除已失效技能并按需重新选择");
   renderDraftRequirements(record, missing, stale);
   draftUI.requirements.classList.toggle("ready", !missing.length && !stale);
@@ -1219,7 +1222,7 @@ async function discussDraft(record) {
   if (task && !record.dirty && ui.prompt.value.trim()) {
     setView("chat"); ui.prompt.focus(); return;
   }
-  const payload = draftPayload(record.fields);
+  const payload = draftPayload(record.fields, draftBase(record));
   const parts = ["继续讨论任务草稿 " + record.id + "：" + payload.title + "，暂不发布。以下包含本机尚未保存的修改。",
     "目标：\n" + payload.objective, "工作目录：" + payload.directory + "\n权限：" + (payload.mode === "write" ? "可修改文件或运行命令" : "只读")];
   for (const [key, title] of [["deliverables", "交付内容"], ["steps", "执行步骤"], ["acceptance", "验收条件"], ["constraints", "范围与停止条件"], ["checks", "固定检查命令"], ["unresolved", "未决问题"]]) parts.push(title + "：\n" + (payload[key].map((text, i) => (i + 1) + ". " + text).join("\n") || "未指定"));
@@ -1244,7 +1247,7 @@ function editableBriefSection(record, key, title, ...content) {
   edit.setAttribute("aria-label", "修改" + title); node.classList.add("editable-section"); node.append(edit); return node;
 }
 function draftBrief(record) {
-  const root = el("div", "task-content task-brief"), spec = draftPayload(record.fields), top = el("div", "task-heading");
+  const root = el("div", "task-content task-brief"), spec = draftPayload(record.fields, draftBase(record)), top = el("div", "task-heading");
   top.append(statusPill({ status: "draft" }), el("h2", "", spec.title || "待讨论的工作")); root.append(top);
   const intro = el("p", "brief-caption", "任务简报 · " + (record.dirty ? "含本机未保存的修改" : "讨论确认后由你发布")); root.append(intro, bindingSummary(record));
   const requirements = el("div", "draft-readiness brief-readiness"); requirements.setAttribute("aria-label", "发布前检查"); root.append(requirements);
@@ -1275,13 +1278,13 @@ function draftBrief(record) {
 async function saveDraft(record, publish) {
   if (draftSaving) return;
   if (draftIsStale(record)) { refreshDraftReadiness(); return; }
-  if (publish && missingDraftFields(record.fields).length) { refreshDraftReadiness(); return; }
+  if (publish && missingDraftFields(record.fields, draftBase(record)).length) { refreshDraftReadiness(); return; }
   draftSaving = true; refreshDraftReadiness(); let saved = false;
   try {
     let task = state.tasks.find(item => item.id === record.id);
     const newBinding = !task || record.fields.directory !== task.workspace.cwd || record.fields.mode !== task.mode;
     if (record.id === "NEW" || record.dirty || !publish) {
-      const payload = draftPayload(record.fields);
+      const payload = draftPayload(record.fields, draftBase(record));
       const response = record.id === "NEW" ? await post("/api/drafts/create", { ...payload, expectedFocus: state.focus ?? null }) : await post("/api/drafts/update", { id: record.id, expectedRevision: record.revision, patch: payload });
       task = replaceTask(response.task || response); saved = true;
       removeLocal("pi-workbench:draft:" + record.id); draftRecords.delete(record.id);

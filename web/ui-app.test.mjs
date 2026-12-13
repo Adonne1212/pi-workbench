@@ -230,6 +230,21 @@ const editDraft = async f => {
   await f.get('detail-body').querySelectorAll('button').find(node => node.textContent === '编辑要求').click();
 };
 
+test("long draft lists survive an unrelated edit and browser reload without losing the final constraint",async()=>{
+  const f=fixture();
+  const constraints=Array.from({length:12},(_,i)=>i+"界".repeat(1100)+"禁止外发");
+  f.task.constraints=constraints;
+  await f.settle(); await f.get("task-tab").click(); await editDraft(f);
+  const title=f.get("draft-title"); title.value="改标题"; await title.fire("input");
+  const restored=fixture({storage:f.storage});
+  await restored.settle(); await restored.get("task-tab").click();
+  if (!restored.get("draft-constraints")) await editDraft(restored);
+  const field=restored.get("draft-constraints");
+  assert.equal(field.value.length,constraints.join("\n").length);
+  assert.ok(field.value.endsWith("禁止外发"));
+  assert.ok(!(field.maxLength>0 && field.maxLength<field.value.length));
+});
+
 test('hidden tasks leave active views and can be restored without focusing or publishing', async () => {
   const f=fixture(); await f.settle();
   const pick=(root,id) => root.querySelectorAll('button').find(n=>n.dataset.visibilityTask===id);

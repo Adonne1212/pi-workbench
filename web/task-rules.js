@@ -68,18 +68,24 @@ export function fieldsFromTask(task, directory = "") {
     unresolved: lines(task?.unresolved), selectedSkills: [...(task?.selectedSkills ?? [])],
   };
 }
-export function draftPayload(fields) {
+export function draftPayload(fields, original) {
+  // Pi may supply a multiline item. Editing another field must not split
+  // that item into multiple commands, criteria or steps.
+  const items = key => {
+    const saved = original?.[key];
+    return Array.isArray(saved) && saved.join("\n") === fields[key] ? [...saved] : splitLines(fields[key]);
+  };
   return {
     title: String(fields.title ?? "").trim(), objective: String(fields.objective ?? "").trim(),
     directory: String(fields.directory ?? "").trim(), mode: fields.mode === "write" ? "write" : "read",
-    acceptance: splitLines(fields.acceptance), checks: splitLines(fields.checks), steps: splitLines(fields.steps),
-    constraints: splitLines(fields.constraints), deliverables: splitLines(fields.deliverables),
+    acceptance: items("acceptance"), checks: items("checks"), steps: items("steps"),
+    constraints: items("constraints"), deliverables: items("deliverables"),
     ...(fields.sourceIds ? { sourceIds: [...fields.sourceIds] } : {}),
-    unresolved: splitLines(fields.unresolved), selectedSkills: [...(fields.selectedSkills ?? [])],
+    unresolved: items("unresolved"), selectedSkills: [...(fields.selectedSkills ?? [])],
   };
 }
-export function missingDraftFields(fields) {
-  const draft = draftPayload(fields), missing = [];
+export function missingDraftFields(fields, original) {
+  const draft = draftPayload(fields, original), missing = [];
   for (const [key, label] of [["title", "任务名称"], ["objective", "目标"], ["directory", "工作目录"]]) {
     if (!draft[key]) missing.push("补充" + label);
   }

@@ -30,6 +30,16 @@ function fixture(t) {
   return { base, directory, store, open, workspace, input, publish };
 }
 
+test("ordered steps survive save, publication and worker handoff including repeated measurements", t=>{
+  const {store,input}=fixture(t);
+  const steps=["测量温度","等待一分钟","测量温度"];
+  const draft=store.createDraft(input({steps}));
+  const saved=store.updateDraft(draft.id,1,{title:"温度变化"});
+  const published=store.publishDraft(saved.id,saved.revision,{source:"web"});
+  const spec=JSON.parse(promptFor(published,published.workspace.cwd).split("当前有效任务规格：\n").at(-1));
+  assert.deepEqual(spec.steps,steps.map((action,i)=>({id:"S"+(i+1),action})));
+});
+
 test("dispatch and resume affect only the chosen task while discussion stays elsewhere or global", t => {
   const {store,input,open}=fixture(t);
   const draft=store.createDraft(input());

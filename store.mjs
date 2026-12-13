@@ -49,11 +49,12 @@ function text(value, name, limit) {
   return value.trim();
 }
 
-function list(values, name, limit, required = false) {
+function list(values, name, limit, {required = false, ordered = false} = {}) {
   if (!Array.isArray(values) || values.length > 12 || (required && !values.length)) {
     throw new Error(name + " must contain " + (required ? "1" : "0") + " to 12 items.");
   }
-  return [...new Set(values.map(value => text(value, name, limit)))];
+  const items = values.map(value => text(value, name, limit));
+  return ordered ? items : [...new Set(items)];
 }
 
 function optionalText(value, name, limit) {
@@ -103,7 +104,7 @@ function draftFields(input) {
     objective: optionalText(input.objective, "目标", 8000),
     acceptance: list(input.acceptance ?? [], "Acceptance criteria", 1000),
     checks,
-    steps: list(input.steps ?? [], "Execution steps", 1600),
+    steps: list(input.steps ?? [], "Execution steps", 1600, {ordered:true}),
     constraints: list(input.constraints ?? [], "Task constraints", 1200),
     deliverables: list(input.deliverables ?? [], "Deliverables", 1000),
     unresolved: list(input.unresolved ?? [], "Unresolved questions", 1000),
@@ -114,9 +115,9 @@ function draftFields(input) {
 
 function requirePublishable(task) {
   text(task.objective, "任务目标", 8000);
-  list(task.acceptance, "验收条件", 1000, true);
-  list(task.steps, "执行步骤", 1600, true);
-  list(task.deliverables, "交付内容", 1000, true);
+  list(task.acceptance, "验收条件", 1000, {required:true});
+  list(task.steps, "执行步骤", 1600, {required:true});
+  list(task.deliverables, "交付内容", 1000, {required:true});
   if (task.unresolved.length) throw new Error("还有需要讨论的问题，请先解决后再发布。");
 }
 
@@ -220,7 +221,7 @@ export class TaskStore {
     return this.update(state => {
       const title = text(input.title, "Task title", 120);
       const objective = text(input.objective, "Task objective", 8000);
-      const acceptance = list(input.acceptance, "Acceptance criteria", 500, true);
+      const acceptance = list(input.acceptance, "Acceptance criteria", 500, {required:true});
       const checks = list(input.checks ?? [], "Verification commands", 500);
       const needsReview = input.needsReview ?? false;
       if (!["read", "write"].includes(input.mode)) throw new Error("Choose read or write access.");

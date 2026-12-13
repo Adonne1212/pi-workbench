@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from './ui-core.js';
+import { deskPlan, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from './ui-core.js';
+
+test("desk groups linked roots, separates same-name folders and retains global queue positions", () => {
+  const task = (id, status, root, fields={}) => ({id,status,workspace:{projectRoot:root},...fields});
+  const projects = [{id:"study",name:"研究"}];
+  const tasks = [
+    task("a","queued","a/docs",{projectId:"study",priority:1,report:{next:"过期的执行计划"}}),
+    task("b","queued","b/docs",{priority:5}),
+    task("c","decision","c/src",{projectId:"study",report:{next:"选用哪组数据？"}}),
+    task("d","blocked","d/docs",{run:{stopUnconfirmed:true}}),
+    task("e","ready","e/src",{deliverables:["文件：结果.xlsx"],report:{artifacts:[]}}),
+    task("f","draft","f/src",{hidden:true}),
+    task("g","done","a/docs",{projectId:"study"}),
+  ];
+  const plan = deskPlan(tasks,projects,"study");
+  assert.deepEqual(plan.groups.map(g=>g.lead.id),["d","c","e","b"]);
+  assert.deepEqual(plan.groups[1],{lead:tasks[2],waiting:1,active:1,done:1,project:projects[0],execution:tasks[0]});
+  assert.equal(plan.outside,2);
+  assert.deepEqual(plan.active.map(t=>t.id),["a"]);
+  assert.equal(plan.hints.get("a"),"全局队列第 2 位 · 等待停止确认");
+  assert.equal(plan.hints.get("c"),"选用哪组数据？");
+  assert.match(plan.hints.get("e"),/结果.xlsx/);
+  assert.equal(plan.held.id,"d");
+  assert.equal(tasks[0].priority,1);
+  assert.equal(tasks[0].report.next,"过期的执行计划");
+});
 
 // This is a narrow DOM-output fixture, not a browser or layout simulation.
 class Element {

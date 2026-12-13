@@ -1,6 +1,66 @@
 export { createSearchView } from "./search-view.js";
 export { createDecisionView } from "./decision-view.js";
-export { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles } from "./task-rules.js";
+import { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles } from "./task-rules.js";
+export { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles };
+
+const attentionOrder = ["blocked", "interrupted", "decision", "ready", "draft", "paused"];
+export const stopHeld = task => Boolean(task.run?.stopUnconfirmed);
+export const needsAttention = task => stopHeld(task) || attentionOrder.includes(task.status);
+
+const recent = (a,b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id);
+const attentionRank = t => stopHeld(t) ? -1 : attentionOrder.indexOf(t.status);
+export function compareAttention(a,b) {
+  return attentionRank(a)-attentionRank(b) || (b.priority || 0)-(a.priority || 0) || recent(a,b);
+}
+function cue(task, queue, held) {
+  if (stopHeld(task)) return "先核实进程是否已停止，队列暂不派发";
+  if (task.branchBlocked) return "选择继续工作的目录或分支";
+  const report = currentReport(task);
+  switch (task.status) {
+    case "queued": return "全局队列第 " + queue.get(task.id) + " 位" + (held ? " · 等待停止确认" : "");
+    case "running": return task.stopping ? "正在暂停，等待执行器退出" :
+      ({"Starting Pi worker.":"正在启动执行器","Preparing the project workspace.":"正在准备工作目录"})[task.activity] || task.activity || "正在执行";
+    case "decision": return report?.next || "查看需要你决定的问题";
+    case "blocked": return report?.blockReason === "workspace_changed" ? "核对工作目录与登记时的变化" :
+      report?.next || report?.summary || "查看阻塞原因";
+    case "interrupted": return "核对已保存的工作，再决定是否继续";
+    case "ready": {
+      const missing = missingDeliverableFiles(task);
+      if (missing.length) return "核对未留存的交付文件 · " + missing[0];
+      return needsReviewReason(task) ? "核对验收缺项与限制，例外通过需说明理由" : "审核本轮成果和验收证据";
+    }
+    case "draft": return task.unresolved?.[0] || missingDraftFields(fieldsFromTask(task))[0] || "核对简报，决定是否发布";
+    case "paused": return "已暂停，可检查进度后继续";
+    case "done": return report?.summary || "查看已确认的成果";
+    default: return "";
+  }
+}
+
+// Keep the dispatcher order global even when only one project is visible.
+// Attention order is for reading only. It never changes execution priority.
+export function deskPlan(tasks, projects = [], selected = "") {
+  const visible = tasks.filter(t => !t.hidden || stopHeld(t));
+  const needs = visible.filter(needsAttention).sort(compareAttention);
+  const active = visible.filter(t => !stopHeld(t) && ["running","queued"].includes(t.status)).sort(compareExecutionOrder);
+  const done = visible.filter(t => !stopHeld(t) && t.status === "done").sort(recent);
+  const queue = new Map(active.filter(t => t.status === "queued").map((t,i) => [t.id,i+1]));
+  const held = needs.find(stopHeld);
+  const hints = new Map(visible.map(t => [t.id, String(cue(t,queue,held)).replace(/\s+/gu," ").trim().slice(0,180)]));
+  const byId = new Map(projects.map(p => [p.id,p]));
+  const groups = new Map();
+  for (const task of [...needs,...active,...done]) {
+    const project = byId.get(task.projectId);
+    const key = project ? "project:" + project.id : "root:" + (task.workspace?.projectRoot || task.workspace?.cwd || "");
+    if (!groups.has(key)) groups.set(key, {project, lead:task, waiting:0, active:0, done:0});
+    const group = groups.get(key);
+    if (needsAttention(task)) group.waiting++;
+    else if (task.status === "done") group.done++;
+    else { group.active++; group.execution ??= task; }
+  }
+  const matches = t => !selected || t.projectId === selected;
+  return { needs:needs.filter(matches), active:active.filter(matches), done:done.filter(matches),
+    outside:needs.filter(t => !matches(t)).length, held, hints, groups:[...groups.values()] };
+}
 
 // Shared, dependency-free browser helpers. Rendering always uses DOM text nodes.
 export function splitLines(value) {

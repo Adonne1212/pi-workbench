@@ -1,4 +1,4 @@
-import { createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -11,7 +11,6 @@ const ui = Object.fromEntries([
   "voice-status", "voice-help", "voice-help-message", "voice-help-toggle", "voice-help-close", "voice-recheck", "transcript-pending", "insert-transcript", "discard-transcript",
 ].map(id => [id, byId(id)]));
 const labels = { draft: "草稿", queued: "排队中", running: "执行中", paused: "已暂停", interrupted: "已中断", blocked: "遇到阻塞", ready: "待审核", decision: "待决定", done: "已完成" };
-const attention = new Set(["draft", "interrupted", "blocked", "ready", "decision", "paused"]);
 const canResume = new Set(["paused", "interrupted", "blocked", "ready", "decision"]);
 const canNote = new Set(["running", "queued", ...canResume]);
 const mobile = matchMedia("(max-width: 720px)");
@@ -347,9 +346,9 @@ let labelsByRoot = new Map();
 function projectName(task) { return labelsByRoot.get(task.workspace?.projectRoot) || task.workspace?.projectName || folder(task.workspace?.cwd); }
 function renderSidebar() {
   const selectedId = view === "overview" ? null : view === "task" ? viewTaskId || state.focus : state.focus;
-  const key = JSON.stringify([filter, taskSearch, selectedId, newDraft, state.tasks.map(t => [t.id, t.title, t.status, t.stopping, Boolean(t.run?.stopUnconfirmed), t.updatedAt,t.hidden,t.priority,t.createdAt,t.workspace?.projectRoot,projectName(t)])]);
+  const owners = new Map((state.projects || []).map(p => [p.id,p.name]));
+  const key = JSON.stringify([filter, taskSearch, selectedId, newDraft, state.tasks.map(t => [t.id, t.title, owners.get(t.projectId), t.status, t.stopping, Boolean(t.run?.stopUnconfirmed), t.updatedAt,t.hidden,t.priority,t.createdAt,t.workspace?.projectRoot,projectName(t)])]);
   if (key === sidebarKey) return; sidebarKey = key;
-  const needsAttention = task => attention.has(task.status) || Boolean(task.run?.stopUnconfirmed);
   const visible = state.tasks.filter(t => !t.hidden), hidden = state.tasks.filter(t=>t.hidden);
   const count = visible.filter(needsAttention).length;
   ui["task-count"].textContent = visible.length; ui["attention-count"].textContent = count || "";
@@ -357,7 +356,7 @@ function renderSidebar() {
   ui["filter-hidden"].setAttribute("aria-pressed",String(filter==="hidden"));
   ui["filter-all"].setAttribute("aria-pressed", String(filter === "all")); ui["filter-attention"].setAttribute("aria-pressed", String(filter === "attention"));
   const rank = task => task.run?.stopUnconfirmed ? 1 : ["running", "queued"].includes(task.status) ? 0 : needsAttention(task) ? 1 : task.status === "done" ? 2 : 3;
-  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, projectName(t), t.workspace?.projectRoot, folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : (b.priority || 0) - (a.priority || 0) || b.updatedAt - a.updatedAt));
+  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, owners.get(t.projectId), projectName(t), t.workspace?.projectRoot, folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : rank(a) === 1 ? compareAttention(a, b) : b.updatedAt - a.updatedAt));
   const rows = []; let previousGroup = -1, section;
   for (const task of tasks) {
     const group = rank(task);
@@ -418,11 +417,14 @@ function renderProjectMenu() {
   byId("project-edit").hidden = !selected;
   return selected;
 }
-byId("project-filter").addEventListener("change", event => {
-  projectFilter = event.target.value;
+function selectDeskProject(id) {
+  projectFilter = id;
   saveLocal("pi-workbench:desk-project", projectFilter);
   renderOverview();
-});
+  ui["overview-panel"].scrollTop = 0;
+  byId("project-filter").focus({preventScroll:true});
+}
+byId("project-filter").addEventListener("change", event => selectDeskProject(event.target.value));
 byId("project-create").addEventListener("click", () => openProjectEditor(null));
 byId("project-edit").addEventListener("click", () => openProjectEditor(renderProjectMenu()));
 byId("project-cancel").addEventListener("click", () => byId("project-dialog").close());
@@ -447,17 +449,24 @@ const decisions = createDecisionView({ el, button, disclosure, date, post, refre
 function renderOverview() {
   if (view !== "overview") return;
   const project = renderProjectMenu();
-  const tasks = state.tasks.filter(t => !t.hidden && (!project || t.projectId === project.id)), hold = t => Boolean(t.run?.stopUnconfirmed);
-  const key = JSON.stringify([project, state.connection, state.focus, tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,hold(t),projectName(t),t.priority,t.createdAt])]);
+  const {needs, active, done, outside, held, hints, groups} = deskPlan(state.tasks, state.projects, project?.id);
+  const tasks = [...needs, ...active, ...done];
+  const key = JSON.stringify([project, state.connection, state.focus, outside, held?.id, held?.title,
+    state.projects?.map(p => [p.id,p.name]), tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,stopHeld(t),
+      t.branchBlocked,t.projectId,projectName(t),t.priority,t.createdAt,hints.get(t.id)])]);
   if (key === overviewKey) return; overviewKey = key;
   const sorted = [...tasks].sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  const needs = sorted.filter(t => hold(t) || ["blocked","interrupted","ready","decision","draft","paused"].includes(t.status))
-    .sort((a,b) => (hold(b) ? 1 : 0) - (hold(a) ? 1 : 0) || (["blocked","interrupted","ready","decision","draft","paused"].indexOf(a.status) - ["blocked","interrupted","ready","decision","draft","paused"].indexOf(b.status)));
-  const active = sorted.filter(t => !hold(t) && ["running","queued"].includes(t.status)).sort(compareExecutionOrder);
-  const done = sorted.filter(t => !hold(t) && t.status === "done");
   const root = el("div", "desk-spread");
   const header = el("header", "desk-masthead"), title = el("div", "desk-title"), edition = el("div", "desk-edition");
-  title.append(el("p", "desk-kicker", "PI / 工作目录"), el("h2", "", project?.name || "案头"), el("p", "desk-deck", project ? project.goal || project.directories.join(" · ") : "把待决定的事、正在进行的工作与已经完成的成果，放在同一个地方。"));
+  title.append(el("p", "desk-kicker", "PI / 工作目录"), el("h2", "", project?.name || "案头"));
+  const lead = tasks[0];
+  if (project) title.append(el("p","desk-deck",project.goal || project.directories.join(" · ")));
+  else if (lead) {
+    const label = needs.length ? "先看" : active.length ? "跟进" : "最近完成";
+    const jump = button("desk-first", "", () => openTask(lead));
+    jump.append(el("span","",label + " · " + (lead.title || "未命名草稿") + " ↗"), el("span","desk-hint",hints.get(lead.id)));
+    title.append(jump);
+  }
   edition.append(el("span", "desk-edition-label", "工作台状态"), el("strong", "", state.connection === "online" ? "已连接" : state.connection === "starting" ? "连接中" : "已断开"), el("span", "", state.connection === "online" ? "依据当前任务记录" : "记录可能不是最新状态"));
   header.append(title, edition); root.append(header);
   const counts = el("div", "desk-counts");
@@ -466,17 +475,29 @@ function renderOverview() {
   }
   root.append(counts);
   const columns = el("div", "desk-columns"), main = el("div", "desk-primary"), side = el("aside", "desk-secondary");
-  const rowFor = task => {
+  if (held) {
+    const warning = el("div","desk-warning");
+    warning.append(el("strong","","停止尚未确认 · 全局队列暂不派发"),
+      button("text-button", "核实进程 · " + held.title + " ↗", () => openTask(held)));
+    root.append(warning);
+  }
+  if (outside) root.append(button("text-button desk-outside", "其他项目还有 " + outside + " 项待处理 · 查看全部", () => selectDeskProject("")));
+  const names = new Map((state.projects || []).map(p => [p.id,p.name]));
+  const rowFor = (task, detail = true) => {
     const row = button("desk-task", "", () => openTask(task)); row.dataset.overviewTask = task.id;
     const copy = el("span", "desk-task-copy"), meta = el("span", "desk-task-meta");
     copy.append(el("strong", "", task.title || "未命名草稿"));
-    meta.append(el("span", "", projectName(task) || "未指定目录"));
+    const hint = detail && hints.get(task.id);
+    if (hint) copy.append(el("span", "desk-hint", hint));
+    const directory = projectName(task);
+    const owner = names.get(task.projectId);
+    meta.append(el("span", "", [...new Set([!project && owner, directory].filter(Boolean))].join(" / ") || "未指定目录"));
     if (date(task.updatedAt)) meta.append(el("span", "", "更新 " + date(task.updatedAt)));
     copy.append(meta); row.append(copy,statusPill(task),el("span","desk-arrow","→"));
-    row.setAttribute("aria-label", (task.title || "未命名草稿") + "，" + (hold(task) ? "停止待确认" : task.stopping ? "暂停中" : labels[task.status] || task.status)); return row;
+    return row;
   };
   const group = (name, list, empty, number, limit) => {
-    const section = taskGroup(name,number==="02" ? null : "desk-"+number,list.some(hold),"desk-section");
+    const section = taskGroup(name,number==="02" ? null : "desk-"+number,list.some(stopHeld),"desk-section");
     if (!list.length) section.append(el("p","desk-empty",empty)); else section.append(...list.slice(0,limit).map(t=>withVisibilityControl(t,rowFor(t),"overview")));
     if (list.length > limit) section.append(el("p","desk-empty","另有 " + (list.length - limit) + " 项，可从工作目录查找。"));
     return section;
@@ -487,19 +508,40 @@ function renderOverview() {
     side.append(decisions.panel(project, tasks));
     side.append(el("p","desk-kicker","项目进展"),el("h3","","最近更新"));
     for (const task of sorted.slice(0, 3)) {
-      const progress = task.report?.next || task.report?.summary || task.activity || task.objective || "";
-      side.append(rowFor(task), el("p","",progress.length > 180 ? progress.slice(0, 180) + "…" : progress));
+      const progress = currentReport(task)?.summary || hints.get(task.id) || task.objective || "";
+      side.append(rowFor(task, false), el("p","",progress.length > 180 ? progress.slice(0, 180) + "…" : progress));
     }
     if (!sorted.length) side.append(el("p","","关联目录中暂无可见任务。"));
     side.append(disclosure("关联目录", plainList(project.directories)));
-  } else side.append(el("p","desk-kicker","工作札记"),el("h3","","继续从这里开始"),el("p","","所有任务共用一个讨论入口。案头只整理现有状态，不代表 Pi 已自主规划日程。"));
+  } else if (groups.length) {
+    const panel = el("details", "desk-projects");
+    const foldKey = "pi-workbench:fold:projects";
+    const initialOpen = !(stored(foldKey) ?? mobile.matches);
+    panel.open = initialOpen;
+    panel.addEventListener("toggle", () => { if (panel.isConnected && (panel.open !== initialOpen || stored(foldKey) !== null)) saveLocal(foldKey, !panel.open); });
+    panel.append(el("summary","","项目一览 · " + groups.length), el("div","muted small","有任务在执行或排队时显示进度"));
+    for (const {project:owner, lead, waiting, active:working, done:finished, execution} of groups) {
+      const item = el("div","desk-project");
+      const counts = [waiting && waiting + " 项待处理", working && working + " 项进行中", finished && finished + " 项已完成"].filter(Boolean);
+      item.append(owner ? button("text-button desk-project-link", owner.name + " ↗", () => selectDeskProject(owner.id)) :
+        el("strong","",projectName(lead) || "未指定目录"), el("span","desk-project-count",counts.join(" · ")));
+      const itemTask = stopHeld(lead) ? lead : execution || lead;
+      const jump = button("desk-lead","",() => openTask(itemTask));
+      jump.dataset.lead = itemTask.id;
+      const hint = execution || stopHeld(lead) ? hints.get(itemTask.id) : labels[itemTask.status] + " · " + date(itemTask.updatedAt);
+      jump.append(el("span","",itemTask.title || "未命名草稿"),el("span","desk-hint",hint));
+      item.append(jump);
+      panel.append(item);
+    }
+    columns.append(panel);
+  } else side.append(el("h3","","从一次讨论开始"),el("p","","在对话中说明想做的事，确认范围后再发布任务。"));
   if (project && !current && state.focus) side.append(el("p","muted small","当前讨论关注其他任务。打开本项目的任务后，可选择继续讨论。"));
-  if (current && !project) {const focusBlock = el("div","desk-current"); focusBlock.append(el("span","desk-kicker","当前讨论关注"),rowFor(current)); side.append(focusBlock);}
+  if (current && !project) {const focusBlock = el("div","desk-current"); focusBlock.append(el("span","desk-kicker","当前讨论关注"),rowFor(current, false)); side.append(focusBlock);}
   side.append(button("detail-button primary desk-chat","打开工作台对话",() => setView("chat")));
-  if (state.tasks.some(hold)) { const warning = el("div","desk-warning"); warning.append(el("strong","","停止尚未确认"),el("p","","请先核实相关进程。案头不会解除执行槽锁定。")); side.append(warning); }
   columns.append(main,side); root.append(columns);
-  const focused = document.activeElement?.dataset.overviewTask;
+  const focused = document.activeElement?.dataset.overviewTask, leadId = document.activeElement?.dataset.lead;
   ui["overview-body"].replaceChildren(root);
+  if (leadId) Array.from(ui["overview-body"].querySelectorAll(".desk-lead")).find(n => n.dataset.lead === leadId)?.focus({preventScroll:true});
   if (focused) Array.from(ui["overview-body"].querySelectorAll(".desk-task")).find(n => n.dataset.overviewTask === focused)?.focus({preventScroll:true});
 }
 function canReplaceComposer(nextCorrection = null) {

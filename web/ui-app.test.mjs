@@ -115,7 +115,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {}, confirm: confirmPublish }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -1491,6 +1491,44 @@ test('cancelling publication shows the saved binding through polling and the nex
   assert.equal(f.requests.filter(r=>r.url === '/api/drafts/publish').length, 0);
   assert.match(f.get('detail-body').textContent, /登记位置 · \/project-B/);
   await click('发布任务'); assert.equal(f.task.workspace.cwd, '/project-B'); assert.equal(f.task.status,'queued');
+});
+
+test("project overview keeps draft, global queue and current discussion independent", async () => {
+  const f = fixture();
+  f.state.projects = [{id:"code",name:"预测工具",goal:"对齐标签",directories:["/code"]}];
+  const queued = {...f.task,id:"queued",title:"待执行的检查",projectId:"code",status:"queued",
+    report:{next:"上一轮建议",summary:"上一轮结果"},priority:1};
+  f.state.tasks.push(queued,{...f.task,id:"first",title:"别的检查",status:"queued",priority:2});
+  f.task.unresolved = ["采用哪一版？"];
+  await f.settle(); await f.poll();
+  f.get("prompt").value = "未完成的草稿";
+  await f.get("prompt").fire("input");
+  await f.get("overview-tab").click();
+  const desk = f.get("overview-body");
+  assert.match(desk.textContent,/采用哪一版/);
+  assert.match(desk.querySelector(".desk-first").textContent,/采用哪一版/);
+  assert.equal(desk.querySelectorAll(".desk-project").length,2);
+  assert.equal(desk.querySelector(".desk-lead").dataset.lead,"first");
+  await desk.querySelector(".desk-project-link").click();
+  assert.match(desk.textContent,/全局队列第 2 位/);
+  assert.match(desk.textContent,/其他项目还有 1 项/);
+  assert.doesNotMatch(desk.textContent,/上一轮/);
+  f.state.tasks[2].priority = 0;
+  await f.poll();
+  assert.match(desk.textContent,/全局队列第 1 位/);
+  f.task.run = {stopUnconfirmed:true};
+  await f.poll();
+  assert.match(desk.textContent,/全局队列暂不派发/);
+  assert.match(desk.textContent,/等待停止确认/);
+  await f.get("filter-attention").click();
+  assert.equal(f.get("task-list").querySelector(".task-row").dataset.taskId,f.task.id);
+  await desk.querySelector(".desk-outside").click();
+  const lead = desk.querySelector(".desk-lead");
+  assert.equal(lead.dataset.lead,f.task.id);
+  await lead.click();
+  assert.equal(f.get("task-panel").hidden,false);
+  assert.equal(f.get("prompt").value,"未完成的草稿");
+  assert.ok(!f.requests.some(r=>r.body?.action || r.url === "/api/chat"));
 });
 
 test('project desk restores its selection without switching the active discussion', async () => {

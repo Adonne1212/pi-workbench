@@ -759,3 +759,15 @@ button:disabled { opacity:.65; }
 .source-reader { width: min(48rem, 100%); margin: 4vh auto; padding: 1.5rem; }
 .source-reader h1 { font-size: 1.65rem; overflow-wrap: anywhere; }
 .source-reader pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.75; }
+
+.project-tools { display:flex; align-items:center; gap:16px; flex-wrap:wrap; margin-bottom:18px }
+.project-tools select { background:transparent; border:0; border-bottom:1px solid #bcae9a; padding:8px 18px 8px 0; font:inherit; color:inherit; max-width:100% }
+.project-dialog { width:min(94vw,540px); color:inherit; background:var(--paper); border:1px solid #c8b9a5; padding:clamp(20px,4vw,36px) }
+.project-candidates { display:flex; flex-wrap:wrap; gap:4px 14px; max-height:110px; overflow:auto }
+.project-candidates:empty { display:none }
+.project-dialog::backdrop { background:#31272155 }
+.project-dialog form { display:grid; gap:16px }
+.project-dialog h2 { margin:0 }
+.project-dialog input,.project-dialog textarea { display:block; width:100%; color:inherit; font:inherit; background:transparent; border:1px solid #c8b9a5; padding:10px; margin-top:5px }
+#project-error { color:#922a25 }
+.desk-title,.desk-secondary { overflow-wrap:anywhere; min-width:0 }

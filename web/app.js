@@ -195,6 +195,8 @@ async function post(path, data) {
 function replaceTask(task) {
   if (!task || typeof task.id !== "string") throw new Error("工作台未返回有效任务，已保留当前草稿。");
   const index = state.tasks.findIndex(item => item.id === task.id);
+  if (index >= 0 && task.projectId === undefined && task.workspace?.projectRoot === state.tasks[index].workspace?.projectRoot)
+    task.projectId = state.tasks[index].projectId;
   if (index < 0) state.tasks.push(task); else state.tasks[index] = task;
   return task;
 }
@@ -376,10 +378,76 @@ function renderSidebar() {
   if (active?.taskId || active?.visibilityTask) Array.from(ui["task-list"].querySelectorAll("button")).find(row =>
     (active.taskId && row.dataset.taskId === active.taskId) || (active.visibilityTask && row.dataset.visibilityTask === active.visibilityTask))?.focus({ preventScroll:true });
 }
+let projectFilter = stored("pi-workbench:desk-project") || "", projectEditor = null, projectMenuKey = "";
+function openProjectEditor(project) {
+  projectEditor = project ? { id: project.id, revision: project.revision } : {};
+  byId("project-heading").textContent = project ? "编辑项目" : "新建项目";
+  byId("project-name").value = project?.name || "";
+  byId("project-goal").value = project?.goal || "";
+  byId("project-paths").value = project?.directories.join("\n") || "";
+  const candidates = byId("project-candidates");
+  candidates.replaceChildren();
+  const available = new Set(state.tasks.filter(task => !task.projectId && !task.hidden).map(task => task.workspace.projectRoot));
+  for (const directory of available) {
+    if (!directory) continue;
+    const add = button("text-button", "＋ " + (labelsByRoot.get(directory) || folder(directory)), () => {
+      const input = byId("project-paths");
+      const paths = input.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean);
+      if (!paths.includes(directory)) input.value = [...paths, directory].join("\n");
+    });
+    add.title = directory;
+    candidates.append(add);
+  }
+  byId("project-error").hidden = true;
+  byId("project-dialog").showModal();
+}
+function renderProjectMenu() {
+  const projects = state.projects || [];
+  const selected = projects.find(item => item.id === projectFilter);
+  if (!selected && state.projects) projectFilter = "";
+  const menu = byId("project-filter"), key = JSON.stringify(projects.map(p => [p.id,p.name]));
+  if (key !== projectMenuKey) {
+    projectMenuKey = key;
+    menu.replaceChildren();
+    for (const project of [{id:"",name:"全部项目"}, ...projects]) {
+      const option = el("option", "", project.name);
+      option.value = project.id; menu.append(option);
+    }
+  }
+  menu.value = projectFilter;
+  byId("project-edit").hidden = !selected;
+  return selected;
+}
+byId("project-filter").addEventListener("change", event => {
+  projectFilter = event.target.value;
+  saveLocal("pi-workbench:desk-project", projectFilter);
+  renderOverview();
+});
+byId("project-create").addEventListener("click", () => openProjectEditor(null));
+byId("project-edit").addEventListener("click", () => openProjectEditor(renderProjectMenu()));
+byId("project-cancel").addEventListener("click", () => byId("project-dialog").close());
+byId("project-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const submit = byId("project-save"), error = byId("project-error");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const { id } = await post("/api/projects/save", { ...projectEditor, name: byId("project-name").value,
+      goal: byId("project-goal").value, directories: byId("project-paths").value.split(/\r?\n/).map(path => path.trim()).filter(Boolean) });
+    byId("project-dialog").close();
+    projectFilter = id;
+    saveLocal("pi-workbench:desk-project", projectFilter);
+    await refresh();
+  } catch (problem) {
+    error.textContent = problem.message; error.hidden = false;
+  } finally { submit.disabled = false; }
+});
+
 function renderOverview() {
   if (view !== "overview") return;
-  const tasks = state.tasks.filter(t => !t.hidden), hold = t => Boolean(t.run?.stopUnconfirmed);
-  const key = JSON.stringify([state.connection, state.focus, tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,hold(t),projectName(t),t.priority,t.createdAt])]);
+  const project = renderProjectMenu();
+  const tasks = state.tasks.filter(t => !t.hidden && (!project || t.projectId === project.id)), hold = t => Boolean(t.run?.stopUnconfirmed);
+  const key = JSON.stringify([project, state.connection, state.focus, tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,hold(t),projectName(t),t.priority,t.createdAt])]);
   if (key === overviewKey) return; overviewKey = key;
   const sorted = [...tasks].sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const needs = sorted.filter(t => hold(t) || ["blocked","interrupted","ready","decision","draft","paused"].includes(t.status))
@@ -388,7 +456,7 @@ function renderOverview() {
   const done = sorted.filter(t => !hold(t) && t.status === "done");
   const root = el("div", "desk-spread");
   const header = el("header", "desk-masthead"), title = el("div", "desk-title"), edition = el("div", "desk-edition");
-  title.append(el("p", "desk-kicker", "PI / 工作目录"), el("h2", "", "案头"), el("p", "desk-deck", "把待决定的事、正在进行的工作与已经完成的成果，放在同一个地方。"));
+  title.append(el("p", "desk-kicker", "PI / 工作目录"), el("h2", "", project?.name || "案头"), el("p", "desk-deck", project ? project.goal || project.directories.join(" · ") : "把待决定的事、正在进行的工作与已经完成的成果，放在同一个地方。"));
   edition.append(el("span", "desk-edition-label", "工作台状态"), el("strong", "", state.connection === "online" ? "已连接" : state.connection === "starting" ? "连接中" : "已断开"), el("span", "", state.connection === "online" ? "依据当前任务记录" : "记录可能不是最新状态"));
   header.append(title, edition); root.append(header);
   const counts = el("div", "desk-counts");
@@ -414,10 +482,19 @@ function renderOverview() {
   };
   main.append(group("需要你处理",needs,"暂时没有需要你确认的工作。","01",Infinity),group("进行中的工作",active,"当前没有排队或执行中的任务。","02",Infinity),group("最近完成",done,"尚无已确认结项的任务。","03",5));
   const current = tasks.find(t => t.id === state.focus);
-  side.append(el("p","desk-kicker","工作札记"),el("h3","","继续从这里开始"),el("p","","所有任务共用一个讨论入口。案头只整理现有状态，不代表 Pi 已自主规划日程。"));
-  if (current) {const focusBlock = el("div","desk-current"); focusBlock.append(el("span","desk-kicker","当前讨论关注"),rowFor(current)); side.append(focusBlock);}
+  if (project) {
+    side.append(el("p","desk-kicker","项目进展"),el("h3","","最近更新"));
+    for (const task of sorted.slice(0, 3)) {
+      const progress = task.report?.next || task.report?.summary || task.activity || task.objective || "";
+      side.append(rowFor(task), el("p","",progress.length > 180 ? progress.slice(0, 180) + "…" : progress));
+    }
+    if (!sorted.length) side.append(el("p","","关联目录中暂无可见任务。"));
+    side.append(disclosure("关联目录", plainList(project.directories)));
+  } else side.append(el("p","desk-kicker","工作札记"),el("h3","","继续从这里开始"),el("p","","所有任务共用一个讨论入口。案头只整理现有状态，不代表 Pi 已自主规划日程。"));
+  if (project && !current && state.focus) side.append(el("p","muted small","当前讨论关注其他任务。打开本项目的任务后，可选择继续讨论。"));
+  if (current && !project) {const focusBlock = el("div","desk-current"); focusBlock.append(el("span","desk-kicker","当前讨论关注"),rowFor(current)); side.append(focusBlock);}
   side.append(button("detail-button primary desk-chat","打开工作台对话",() => setView("chat")));
-  if (tasks.some(hold)) { const warning = el("div","desk-warning"); warning.append(el("strong","","停止尚未确认"),el("p","","请先核实相关进程。案头不会解除执行槽锁定。")); side.append(warning); }
+  if (state.tasks.some(hold)) { const warning = el("div","desk-warning"); warning.append(el("strong","","停止尚未确认"),el("p","","请先核实相关进程。案头不会解除执行槽锁定。")); side.append(warning); }
   columns.append(main,side); root.append(columns);
   const focused = document.activeElement?.dataset.overviewTask;
   ui["overview-body"].replaceChildren(root);

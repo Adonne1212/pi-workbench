@@ -32,7 +32,25 @@
         <div class="header-controls"><div class="view-tabs" role="tablist" aria-label="工作区视图"><button type="button" id="overview-tab" role="tab" aria-selected="false" aria-controls="overview-panel" tabindex="-1">案头</button><button type="button" id="chat-tab" role="tab" aria-selected="true" aria-controls="chat-panel">对话</button><button type="button" id="task-tab" role="tab" aria-selected="false" aria-controls="task-panel">任务</button></div><button class="reading-toggle" id="reading-toggle" type="button" aria-pressed="false" title="隐藏目录与页边注">专注阅读</button></div>
       </header>
       <div id="notice" class="notice" hidden><p id="notice-message" role="status" aria-live="polite" aria-atomic="true"></p><div class="notice-actions"><button type="button" id="notice-action" class="text-button" hidden>查看语音说明</button><button type="button" id="notice-close" class="text-button" aria-label="关闭这条提示">关闭</button></div></div>
-      <section id="overview-panel" class="overview-panel" role="tabpanel" aria-labelledby="overview-tab" hidden><div id="overview-body" class="overview-body"></div></section>
+      <section id="overview-panel" class="overview-panel" role="tabpanel" aria-labelledby="overview-tab" hidden><div class="overview-body">
+        <div class="project-tools">
+          <select id="project-filter" aria-label="案头项目"><option value="">全部项目</option></select>
+          <button type="button" id="project-edit" class="text-button" hidden>编辑项目</button>
+          <button type="button" id="project-create" class="text-button">＋ 新建项目</button>
+        </div>
+        <dialog class="project-dialog" id="project-dialog" aria-labelledby="project-heading">
+          <form id="project-form">
+            <h2 id="project-heading">新建项目</h2>
+            <label class="field">项目名称<input id="project-name" required maxlength="80" placeholder="例如，知识追踪研究"></label>
+            <label class="field">长期目标<textarea id="project-goal" maxlength="2000" rows="3"></textarea></label>
+            <label class="field">关联目录<textarea id="project-paths" required rows="4" placeholder="每行一个本机绝对路径"></textarea></label>
+            <div id="project-candidates" class="project-candidates"></div>
+            <p class="muted small">一个 Git 仓库只填一次。关联后可以一起查看任务和检索历史。每项任务仍在自己的登记目录执行。</p>
+            <p id="project-error" role="alert" hidden></p>
+            <div class="form-actions"><button class="detail-button primary" id="project-save" type="submit">保存项目</button><button class="text-button" type="button" id="project-cancel">取消</button></div>
+          </form>
+        </dialog>
+        <div id="overview-body"></div></div></section>
       <section id="chat-panel" class="chat-panel" role="tabpanel" aria-labelledby="chat-tab">
         <div class="conversation" id="conversation" aria-label="工作台对话"><div class="timeline" id="timeline"></div></div>
         <button type="button" id="new-messages" class="new-messages" hidden>有新内容，回到底部 ↓</button>

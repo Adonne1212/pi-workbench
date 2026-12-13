@@ -1416,3 +1416,16 @@ test('cancelling publication shows the saved binding through polling and the nex
   assert.match(f.get('detail-body').textContent, /登记位置 · \/project-B/);
   await click('发布任务'); assert.equal(f.task.workspace.cwd, '/project-B'); assert.equal(f.task.status,'queued');
 });
+
+test('project desk restores its selection without switching the active discussion', async () => {
+  const storage = new Map([['pi-workbench:desk-project',JSON.stringify('research')]]);
+  const f = fixture({storage});
+  f.state.projects = [{id:'research',name:'研究组',goal:'恢复上次进度',directories:['/project']}];
+  f.state.tasks.push({...f.task,id:'linked',title:'关联实验',projectId:'research'});
+  await f.settle(); await f.poll(); await f.get('overview-tab').click();
+  assert.match(f.get('overview-body').textContent,/恢复上次进度/);
+  assert.match(f.get('overview-body').textContent,/关联实验/);
+  assert.doesNotMatch(f.get('overview-body').textContent,/论文任务/);
+  assert.equal(f.state.focus,'draft-one');
+  assert.equal(f.requests.some(request=>request.body?.action==='focus'),false);
+});

@@ -169,7 +169,15 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
         assert.equal(res.status,200);
         draft = await res.json();
       }
+      const originalBranch = await waitFor(s=>!s.busy);
+      const sourceTurn = originalBranch.messages.find(m=>m.text===historyMarker);
       await moveDraft(library, "read", []);
+      const movedEdit = await post("/api/chat/edit",{messageId:sourceTurn.id,text:"不能转入新目录",clientMessageId:"moved-ownership-check"});
+      assert.equal(movedEdit.status,409);
+      const movedState = await waitFor(s=>!s.busy);
+      assert.equal(movedState.branch,originalBranch.branch);
+      assert.deepEqual(sourceTurn.discussion,{kind:"task",taskId:draft.id});
+      assert.deepEqual(movedState.messages.find(m=>m.id===sourceTurn.id).discussion,{kind:"changed"});
       for (const target of [code, library]) {
         historyDirectory = target; historyHits = undefined;
         assert.equal((await post("/api/chat",{text:"核对登记的项目记录"})).status,202);

@@ -431,6 +431,26 @@ test('actual voice UI waits for ready, preserves input edited during transcripti
 });
 
 
+test('message context survives switching focus and a moved draft disables an open edit without losing text', async()=>{
+  const f=fixture();
+  f.state.messages[0].discussion={kind:'task',taskId:f.task.id};
+  f.state.messages.push({role:'user',id:'later',at:2,text:'其他事',discussion:{kind:'global'}});
+  f.state.focus=null; await f.settle(); await f.poll();
+  const origins=()=>f.get('timeline').querySelectorAll('.message-origin').map(n=>n.textContent);
+  assert.deepEqual(origins(),['project · 论文任务','全局讨论']);
+  f.task.title='论文复核'; await f.poll();
+  assert.equal(origins()[0],'project · 论文复核');
+  const field=await editMessage(f);
+  field.value='需要保留的更正'; await field.fire('input');
+  f.state.messages[0].discussion={kind:'changed'}; await f.poll();
+  assert.equal(field.value,'需要保留的更正');
+  assert.equal(inlineAction(f,'从这里重发').disabled,true);
+  assert.equal(inlineAction(f,'复制文字').hidden,false);
+  assert.match(f.get('message-edit-status').textContent,/原工作区/);
+  await inlineForm(f).fire('submit');
+  assert.equal(f.requests.some(r=>r.url==='/api/chat/edit'),false);
+});
+
 test('saving another task brief never borrows the composer even before the next poll',async()=>{
   const f=fixture();
   const other={...structuredClone(f.task),id:'second',title:'其他任务'};

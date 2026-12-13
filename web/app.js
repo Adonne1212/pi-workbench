@@ -350,7 +350,7 @@ function taskGroup(title, key, hasHold, className) {
   group.addEventListener("toggle",()=>{ if (group.isConnected) saveLocal(storageKey,!group.open); });
   group.append(summary); return group;
 }
-let labelsByRoot = new Map();
+let labelsByRoot = new Map(), discussionLabels = new Map();
 function projectName(task) { return labelsByRoot.get(task.workspace?.projectRoot) || task.workspace?.projectName || folder(task.workspace?.cwd); }
 function taskOrigin(task, owner = state.projects?.find(p => p.id === task.projectId)?.name) {
   return [...new Set([owner, projectName(task)].filter(Boolean))].join(" / ") || "未指定目录";
@@ -606,17 +606,30 @@ function correctMessage(message) {
   inlineEditor?.input.focus({ preventScroll: true });
   inlineEditor?.input.scrollIntoView?.({ block: "nearest" });
 }
+function discussionLabel(message) {
+  const binding = message?.discussion;
+  if (binding?.kind === "task") {
+    return discussionLabels.get(binding.taskId) || "原任务";
+  }
+  if (binding?.kind === "global") return "全局讨论";
+  if (binding?.kind === "changed") return "原工作区已变更或无法确认";
+  return binding ? "早期记录 · 全局讨论" : "";
+}
 function refreshInlineEditor() {
   if (!inlineEditor || inlineEditor.id !== editingMessageId) return;
-  const { record, submit, cancel, stash, input, status } = inlineEditor;
+  const { record, submit, cancel, stash, input, status, context, copy } = inlineEditor;
+  const message = state.messages.find(m=>m.id === record.id) ?? inlineEditor.source;
+  const changed = message.discussion?.kind === "changed";
+  updateText(context, discussionLabel(message) || "发送前将核对原消息归属");
+  copy.hidden = !changed;
   const voiceBusy = ["starting", "recording", "transcribing", "cancelling"].includes(voice.phase);
   const pending = record.pendingSubmission;
   const oldDelivery = pending && pending.kind !== "branch";
-  submit.disabled = inlineSending || sending || switchingVersion || state.busy || voiceBusy || state.connection !== "online" || !record.text.trim();
+  submit.disabled = changed || inlineSending || sending || switchingVersion || state.busy || voiceBusy || state.connection !== "online" || !record.text.trim();
   updateText(submit, inlineSending ? "正在重发…" : oldDelivery ? "作为新版本发送" : pending ? "重试发送" : "从这里重发");
   cancel.disabled = stash.disabled = inlineSending;
   input.readOnly = inlineSending;
-  const feedback = record.error || (oldDelivery ? "旧版发送结果未确认。请核对历史，再决定是否从这里重发。" :
+  const feedback = changed ? "无法沿用原工作区。请复制文字，核对目标后另发新消息。" : record.error || (oldDelivery ? "旧版发送结果未确认。请核对历史，再决定是否从这里重发。" :
     state.connection !== "online" ? "连接恢复后可以重发，修改已保留。" :
     state.busy ? "回复结束后可以重发。" : voiceBusy ? "录音或转写结束后可以重发。" : "");
   status.hidden = !feedback;
@@ -670,11 +683,13 @@ function messageEditor(message, node, content, top) {
   const stash = button("text-button edit-stash", "稍后再改", () => closeMessageEditor());
   stash.title = "保留文字并收起（Esc）";
   const cancel = button("detail-button", "取消", () => closeMessageEditor(true)); cancel.title = "取消本条修改";
-  actions.append(stash, cancel, submit);
+  const copy = button("text-button", "复制文字", event => void copyText(field.input.value,event.currentTarget));
+  actions.append(stash, cancel, copy, submit);
   form.append(field.wrapper, status, actions);
   form.addEventListener("submit", event => { event.preventDefault(); return sendMessageEdit(record); });
-  top.append(el("span", "message-edit-label", "编辑消息 · 沿用原任务，缺少归属记录时按全局对话重发")); content.append(top, form); node.append(content); node.classList.add("is-editing");
-  inlineEditor = { id: message.id, record, node, input: field.input, status, submit, cancel, stash };
+  const context = el("span", "message-edit-label");
+  top.append(context); content.append(top, form); node.append(content); node.classList.add("is-editing");
+  inlineEditor = { id: message.id, record, node, input: field.input, status, submit, cancel, stash, context, copy, source:message };
   refreshInlineEditor(); return node;
 }
 function anchorVersionChange(result, node) {
@@ -756,6 +771,10 @@ function chatMessage(message, local = false) {
   if (message.role === "user" && editingMessageId === message.id && messageEdits.has(message.id)) return messageEditor(message, node, content, top);
   const tools = el("div", "chat-tools");
   if (message.role === "user") {
+    const origin = discussionLabel(message);
+    if (origin) {
+      const label = el("span","message-origin",origin); label.title = origin; top.append(label);
+    }
     const picker = versionPicker(message, node); if (picker) tools.append(picker);
     if (local) top.append(el("span", "message-edit-label", "本地修改草稿"));
     const dirty = messageEdits.has(message.id);
@@ -870,7 +889,8 @@ function renderTimeline() {
   const retrySource = last?.role === "assistant" && last.error && !editingMessageId &&
     !state.busy && !state.deliveryUnknown && state.connection === "online"
     ? state.messages.findLast(message => message.role === "user") : null;
-  const key = JSON.stringify([dataKey, editingMessageId, [...messageEdits.keys()], retrySource?.id]);
+  const key = JSON.stringify([dataKey, editingMessageId, [...messageEdits.keys()], retrySource?.id,
+    [...discussionLabels]]);
   if (key === timelineKey && !versionAnchor) return;
   const firstPaint = !timelineDataKey, incoming = !firstPaint && dataKey !== timelineDataKey;
   timelineDataKey = dataKey; timelineKey = key;
@@ -882,7 +902,7 @@ function renderTimeline() {
   const addMessage = (message, local = false) => {
     const editing = message.id === editingMessageId;
     items.push({ id: "msg:" + message.id, message, at: message.at,
-      signature: JSON.stringify([message, editing, messageEdits.has(message.id), local]),
+      signature: JSON.stringify([message, editing, messageEdits.has(message.id), local, discussionLabel(message)]),
       draw: () => chatMessage(message, local) });
   };
   const visible = new Set();
@@ -890,7 +910,7 @@ function renderTimeline() {
   // Reuse the version editor. A failed turn may already have called tools,
   // so opening this action must never submit the prompt or repeat work.
   if (retrySource) {
-    const label = messageEdits.has(retrySource.id) ? "检查已保存的修改" : "检查原消息并重发";
+    const label = retrySource.discussion?.kind === "changed" ? "查看原消息" : messageEdits.has(retrySource.id) ? "检查已保存的修改" : "检查原消息并重发";
     items.push({ id: "retry:" + last.id, at: last.at, signature: JSON.stringify([retrySource, label]),
       draw: () => button("text-button review-failed", label, () => correctMessage(retrySource)) });
   }
@@ -1814,6 +1834,10 @@ function renderComposer() {
 }
 function render() {
   labelsByRoot = projectLabels(state.tasks);
+  const owners = new Map((state.projects ?? []).map(p => [p.id, p.name]));
+  discussionLabels = new Map(state.tasks.map(task => [
+    task.id, taskOrigin(task, owners.get(task.projectId) ?? null) + " · " + (task.title || "未命名草稿")
+  ]));
   const [label, detail] = connectionSummary();
   const warn = state.connection === "online" && ["retrying","failed"].includes(state.modelResponse?.status);
   ui.connection.dataset.state = warn ? "warning" : state.connection;

@@ -358,7 +358,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
         if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重试。");
         const page = await readEarlier(conversation, url.searchParams.get("before"));
         if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重试。");
-        json(200, { branch, more: page.more, messages: versions.decorate(page.messages) });
+        json(200, { branch, more: page.more, messages: versions.decorate(page.messages, conversation, store.read().tasks) });
       } else if (req.method === "GET" && url.pathname === "/api/state") {
         const voiceState = await voice.status();
         const live = {
@@ -387,7 +387,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
           directories:p.roots.map(root => root.directory)})),
           tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
           more: Boolean(conversation.sessionFile && (records.length > 100 || conversation.accumulator.compacted)),
-          messages: versions.decorate(records.slice().sort((a, b) => a.at - b.at).slice(-100)) });
+          messages: versions.decorate(records.slice().sort((a, b) => a.at - b.at).slice(-100), conversation, tasks) });
         previous = { key, records, tag };
       } else if (req.method === "GET" && /^\/api\/tasks\/[\w-]+\/sources\/[\w-]+\/(excerpt|pdf)$/.test(url.pathname)) {
         const [, , , taskId, , sourceId, kind] = url.pathname.split("/");
@@ -464,17 +464,29 @@ export async function openWebWorkbench(runtime, port = 4173) {
         } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/rebind", "/api/drafts/publish"].includes(url.pathname)) {
           try {
             let task;
-            if (url.pathname.endsWith("/create")) task = store.createDraft(draftInput(body, runtime), { expectedFocus: body.expectedFocus });
-            else {
+            if (url.pathname.endsWith("/create")) {
+              const { expectedFocus, ...fields } = body;
+              if (expectedFocus != null && typeof expectedFocus !== "string") throw new Error("讨论任务编号无效。");
+              task = store.createDraft(draftInput(fields, runtime), { expectedFocus });
+            } else {
               if (typeof body.id !== "string") throw new Error("请选择有效的草稿。");
               const previous = store.read().tasks[body.id];
               if (!previous) throw new Error("草稿不存在。");
-              if (url.pathname.endsWith("/update")) task = store.updateDraft(body.id, body.expectedRevision, draftInput(body.patch, runtime, previous));
+              // Keep the workspace stable between history validation, the Pi
+              // fork and delivery. Other edits still use the revision gate.
+              const updateDraft = patch => {
+                if (patch.workspace && patch.workspace.project !== previous.workspace.project &&
+                    (versions.pending?.editingTask === body.id ||
+                     (conversation.activeRequest && conversation.receipts.get(conversation.activeRequest)?.focus === body.id)))
+                  throw new Error("对话尚未结束，请稍后再更改草稿工作区。");
+                return store.updateDraft(body.id, body.expectedRevision, patch);
+              };
+              if (url.pathname.endsWith("/update")) task = updateDraft(draftInput(body.patch, runtime, previous));
               else if (url.pathname.endsWith("/rebind")) {
                 const current = inspectWorkspace(previous.workspace.cwd, previous.mode);
                 if (!body.binding || ["project", "branch", "commit", "dirty"].some(key => current[key] !== body.binding[key]))
                   throw new Error("工作位置再次变化，请重新核对。");
-                task = store.updateDraft(body.id, body.expectedRevision, { workspace: current });
+                task = updateDraft({ workspace: current });
               } else {
                 if (previous.status === "draft") {
                   verifySelectedSkills(previous.selectedSkills, runtime);

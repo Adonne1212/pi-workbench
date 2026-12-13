@@ -335,6 +335,11 @@ test("real Pi saves a delayed draft without displacing the user's newer discussi
       await checkedPost(app,"/api/chat",{text:"保存讨论草稿",expectedFocus:a.id},202);
       await waitForState(app,s=>s.busy && provider.transcripts.length===1,"provider waiting");
       assert.equal(providerFocus(provider.systemPrompts[0]),a.id);
+      const target=join(directory,"new-root"); await mkdir(target);
+      const move=task=>({id:task.id,expectedRevision:task.revision,patch:{directory:target}});
+      await checkedPost(app,"/api/drafts/update",move(a),409);
+      const other=await checkedPost(app,"/api/drafts/create",{directory,title:"独立草稿",expectedFocus:null},200);
+      await checkedPost(app,"/api/drafts/update",move(other),200);
       await checkedPost(app,"/api/tasks/control",{action:"focus",id:b.id,expectedFocus:a.id},200);
     } finally {
       delayed.resolve({tool_calls:[{index:0,id:"call_delayed",type:"function",function:{
@@ -400,6 +405,8 @@ for (const scenario of ["普通更正", "继续", "旧会话"]) {
       app = await open(home);
       if (scenario === "旧会话") await checkedPost(app, "/api/tasks/control", { action: "focus", id: b.id }, 200);
       const before = await waitForState(app, s => s.focus === b.id && s.messages.some(m => m.id === messageId), "Focused on B");
+      const historical = before.messages.find(m=>m.id===messageId);
+      assert.deepEqual(historical.discussion,scenario==="旧会话"?{kind:"legacy"}:{kind:"task",taskId:a.id});
       const paused = before.tasks.find(t => t.id === b.id);
       assert.equal(paused.status, "paused");
 

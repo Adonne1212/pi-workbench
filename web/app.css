@@ -680,7 +680,8 @@ button:disabled { opacity:.65; }
 .version-count { min-width: 4ch; color: #564d44; text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chat-message-top { flex-wrap: wrap; gap: 4px 12px; }
 .chat-item.is-editing .chat-message-top { justify-content: flex-start; }
-.message-edit-label { color: #6a564c; font-size: 13px; }
+.message-edit-label, .message-origin { color: #6a564c; font-size: 13px; overflow-wrap:anywhere; }
+.message-origin { flex: 0 1 auto; min-width:0; max-width:65%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .message-edit-form .field { margin: 0; }
 .message-edit-form textarea { display: block; width: 100%; min-height: 3lh; max-height: min(45dvh, 20rem); resize: vertical; padding: 7px 2px; background: transparent; font: inherit; font-size: 16px; line-height: 1.75; color: var(--ink); border: 0; border-bottom: 1px solid #b5a494; border-radius: 0; }
 .message-edit-form textarea:focus-visible { outline: 0; border-bottom: 2px solid var(--accent); }

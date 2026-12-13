@@ -86,11 +86,25 @@ export class ChatReceipts {
   focusOf(message, session) { return this.owner(message, session, "focus"); }
   projectOf(message, session) { return this.owner(message, session, "project"); }
 
-  owner(message, session, field) {
+  matching(message, session) {
     const rows = this.owners.all(message.id, message.text);
     const local = rows.filter(row => row.session === session);
-    // Forked sessions retain prefix messages. Ambiguous and pre-upgrade messages belong to global discussion.
-    const owners = new Set((local.length ? local : rows).map(row => row[field]));
+    // Forks retain prefix messages whose receipts belong to the parent file.
+    return local.length ? local : rows;
+  }
+
+  discussionOf(message, session, tasks) {
+    const rows = this.matching(message, session);
+    if (!rows.length) return { kind:"legacy" };
+    const {focus, project} = rows[0];
+    if (rows.some(row => row.focus !== focus || row.project !== project)) return { kind:"changed" };
+    if (!focus && !project) return { kind:"global" };
+    if (!project || tasks[focus]?.workspace.project !== project) return { kind:"changed" };
+    return { kind:"task", taskId:focus };
+  }
+
+  owner(message, session, field) {
+    const owners = new Set(this.matching(message, session).map(row => row[field]));
     return owners.size === 1 ? [...owners][0] : null;
   }
 }

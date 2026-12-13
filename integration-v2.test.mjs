@@ -39,7 +39,7 @@ test("HTTP draft cannot execute before explicit revision-checked publication; re
   const f = await setup();
   try {
     assert.equal((await f.post("/api/drafts/create", fields(f.directory), "https://other.invalid")).status, 403);
-    let response = await f.post("/api/drafts/create", { ...fields(f.directory), unresolved: ["先确认范围"] });
+    let response = await f.post("/api/drafts/create", { ...fields(f.directory), expectedFocus:null, unresolved: ["先确认范围"] });
     assert.equal(response.status, 200); let draft = await response.json();
     assert.equal(draft.status, "draft"); assert.equal(f.store.reserve(), undefined);
     assert.equal((await f.post("/api/tasks/control", { id: draft.id, action: "resume" })).status, 409);

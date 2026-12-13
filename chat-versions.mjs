@@ -73,7 +73,7 @@ export class ChatVersions {
     return name;
   }
 
-  decorate(messages) {
+  decorate(messages, chat, tasks) {
     const rows = this.db.prepare("SELECT id,family,message_id FROM chat_versions WHERE message_id IS NOT NULL ORDER BY rowid").all();
     const byMessage = new Map(), families = new Map();
     for (const row of rows) {
@@ -82,6 +82,10 @@ export class ChatVersions {
       families.get(row.family).push({ id: row.id });
     }
     return messages.map(message => {
+      if (message.role === "user") {
+        const session = this.pending ? this.pending.session : chat.sessionFile;
+        message = {...message, discussion:chat.receipts.discussionOf(message, session, tasks)};
+      }
       const row = byMessage.get(message.id), versions = row && families.get(row.family);
       return versions?.length > 1 ? { ...message, versionId: row.id, versions } : message;
     });
@@ -107,9 +111,9 @@ export class ChatVersions {
   run(chat, key, fn) {
     if (this.pending?.key === key) return this.pending.promise;
     if (this.pending || chat.busy || chat.connection !== "online") throw conflict("请等待当前回复结束再切换对话版本。");
-    const visible = Array.from(chat.messages.values());
+    const visible = Array.from(chat.messages.values()), session = chat.sessionFile;
     const promise = fn().finally(() => { this.pending = null; });
-    this.pending = { key, promise, visible, branch: chat.branch };
+    this.pending = { key, promise, visible, session, branch: chat.branch };
     return promise;
   }
 
@@ -156,7 +160,11 @@ export class ChatVersions {
         throw conflict("编辑只能重发对话文字。要运行 Pi 命令，请在主输入框单独发送。");
     }
     const source = await this.currentFile(chat);
-    const owner = chat.receipts?.focusOf(message, sessionPath(this.home,source)) ?? null;
+    const discussion = chat.receipts.discussionOf(message, sessionPath(this.home,source), chat.store.read().tasks);
+    if (discussion.kind === "changed")
+      throw conflict("原消息的工作区已变更或无法确认。请核对目标后，在对应讨论中另发新消息。");
+    const owner = discussion.taskId ?? null;
+    this.pending.editingTask = owner;
     const entryId = await originalEntry(sessionPath(this.home, source), message);
     let original = this.db.prepare("SELECT * FROM chat_versions WHERE message_id=?").get(target);
     if (!original) {

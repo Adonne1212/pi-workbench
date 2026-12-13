@@ -1,4 +1,4 @@
-import { createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -635,11 +635,7 @@ async function switchMessageVersion(message, versionId, node) {
     await refresh();
     if (!state.messages.some(m => m.id === nextId) && state.more) {
       const branch = state.branch;
-      while (state.more && state.branch === branch && !state.messages.some(m => m.id === nextId)) {
-        const before = state.messages[0]?.id;
-        await loadEarlier();
-        if (state.messages[0]?.id === before) break;
-      }
+      await loadEarlier(nextId);
       if (state.branch === branch && state.messages.some(m => m.id === nextId)) {
         versionAnchor = anchor;
         renderTimeline();
@@ -752,23 +748,45 @@ function mergeWindow(next) {
   expandedHistory = false;
 }
 
-ui.earlier.onclick = loadEarlier;
-async function loadEarlier() {
+createSearchView({byId, el, button, post, getState:() => state, getProject:() => projectFilter, openTask, labels,
+  async reveal(id, current) {
+    if (!state.messages.some(m => m.id === id)) await loadEarlier(id, current);
+    const target = timelineRows.get("msg:" + id)?.node;
+    if (!target || !state.messages.some(m => m.id === id)) return;
+    return () => {
+      setView("chat");
+      target.setAttribute("tabindex", "-1");
+      target.focus({preventScroll:true});
+      target.scrollIntoView?.({block:"center"});
+      ui["new-messages"].hidden = false;
+    };
+  },
+});
+ui.earlier.onclick = () => loadEarlier();
+async function loadEarlier(untilId, current = () => true) {
   if (loadingEarlier || !state.more || !state.messages.length) return;
   const branch = state.branch, before = state.messages[0].id;
   loadingEarlier = true;
   ui.earlier.disabled = true;
   ui.earlier.textContent = "正在读取…";
   try {
-    const response = await fetch("/api/chat/history?branch=" + encodeURIComponent(branch) + "&before=" + encodeURIComponent(before));
-    const page = await response.json();
-    if (state.branch !== branch || state.messages[0]?.id !== before) return;
-    if (!response.ok || page.branch !== branch) throw new Error(page.error || "暂时无法读取更早的对话。");
+    const pages = [];
+    let cursor = before, more;
+    do {
+      const response = await fetch("/api/chat/history?branch=" + encodeURIComponent(branch) + "&before=" + encodeURIComponent(cursor));
+      const page = await response.json();
+      if (!current() || state.branch !== branch || state.messages[0]?.id !== before) return;
+      if (!response.ok || page.branch !== branch) throw new Error(page.error || "暂时无法读取更早的对话。");
+      pages.push(page.messages);
+      more = page.more;
+      cursor = page.messages[0]?.id;
+      if (!untilId || page.messages.some(m => m.id === untilId)) break;
+    } while (more && cursor);
     const anchor = timelineRows.get("msg:" + before)?.node;
     const top = anchor?.getBoundingClientRect?.().top;
     const unread = ui["new-messages"].hidden;
-    state.messages = [...page.messages, ...state.messages];
-    state.more = page.more;
+    state.messages = pages.reverse().flat().concat(state.messages);
+    state.more = more;
     expandedHistory = true;
     renderTimeline();
     if (Number.isFinite(top)) ui.conversation.scrollTop += anchor.getBoundingClientRect().top - top;

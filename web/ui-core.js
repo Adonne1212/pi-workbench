@@ -1,3 +1,4 @@
+export { createSearchView } from "./search-view.js";
 export { createDecisionView } from "./decision-view.js";
 export { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles } from "./task-rules.js";
 

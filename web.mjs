@@ -19,6 +19,7 @@ import { VoiceBridge } from "./voice.mjs";
 import { workerReport } from "./prompt.mjs";
 import { ChatReceipts } from "./chat-receipts.mjs";
 import { readEarlier, transcript } from "./chat-history.mjs";
+import { searchRecords } from "./record-search.mjs";
 import { ChatVersions } from "./chat-versions.mjs";
 
 const assets = new Map([
@@ -27,6 +28,7 @@ const assets = new Map([
   ["/app.css", ["app.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/task-rules.js", ["task-rules.js", "text/javascript; charset=utf-8"]],
+  ["/search-view.js", ["search-view.js", "text/javascript; charset=utf-8"]],
   ["/decision-view.js", ["decision-view.js", "text/javascript; charset=utf-8"]],
   ["/ui-core.js", ["ui-core.js", "text/javascript; charset=utf-8"]],
 ]);
@@ -390,7 +392,13 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "POST") {
         if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
         const body = await jsonBody(req);
-        if (url.pathname === "/api/projects/decisions") {
+        if (url.pathname === "/api/search") {
+          const current = () => body.branch && body.branch === conversation.branch && !versions.pending;
+          if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重新查找。");
+          const results = await searchRecords(store, conversation, body);
+          if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重新查找。");
+          json(200, results);
+        } else if (url.pathname === "/api/projects/decisions") {
           try { json(200, store.decisions.save(body)); }
           catch (error) { throw new HttpError(409,error.message); }
         } else if (url.pathname === "/api/projects/save") {

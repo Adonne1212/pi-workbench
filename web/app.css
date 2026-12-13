@@ -766,6 +766,17 @@ button:disabled { opacity:.65; }
 .project-dialog { width:min(94vw,540px); color:inherit; background:var(--paper); border:1px solid #c8b9a5; padding:clamp(20px,4vw,36px) }
 .project-candidates { display:flex; flex-wrap:wrap; gap:4px 14px; max-height:110px; overflow:auto }
 .project-candidates:empty { display:none }
+.record-dialog { width:min(94vw,660px); max-height:84dvh; overflow:auto; overflow-wrap:anywhere }
+.record-dialog form { position:sticky; top:0; background:var(--paper); padding-bottom:10px; z-index:1 }
+.record-flex { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.record-flex input { min-width:0; margin:0 }
+.record-flex button { flex:none }
+.record-hit { border-top:1px solid #dcd3c5; padding:14px 0; display:grid; gap:7px }
+.record-hit p { margin:0; line-height:1.65 }
+.record-hit button { text-align:left; justify-self:start; white-space:normal; max-width:100%; overflow-wrap:anywhere }
+.record-link { border:0; background:transparent; color:inherit; font:inherit; line-height:1.65; padding:0; cursor:pointer }
+.record-link:hover { text-decoration:underline; text-underline-offset:4px }
+.chat-item:focus { outline:1px solid #a89270; outline-offset:5px }
 .project-dialog::backdrop { background:#31272155 }
 .project-dialog form { display:grid; gap:16px }
 .project-dialog h2 { margin:0 }

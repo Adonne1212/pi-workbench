@@ -129,6 +129,13 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.deepEqual(draft.sources.map(s => s.id), [id]);
       assert.equal((await post("/api/chat",{text:historyMarker,expectedFocus:draft.id,clientMessageId:"record-history-marker"})).status,202);
       await waitFor(s => !s.busy && s.messages.some(message => message.text === "收到项目记录"));
+      const search = async (query,project="") => {
+        const {branch} = await waitFor(s=>!s.busy);
+        const res = await post("/api/search",{query,project,branch});
+        assert.equal(res.status,200);
+        return res.json();
+      };
+      assert.equal((await search("收到项目记录")).messages[0].taskId,draft.id);
       const originalChecks = draft.checks;
       async function moveDraft(directory, mode, checks) {
         const res = await post("/api/drafts/update",{id:draft.id,expectedRevision:draft.revision,patch:{directory,mode,checks}});
@@ -145,11 +152,16 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       const group = await post("/api/projects/save", {name:"研究项目",goal:"验证预测目标",directories:[library,code]});
       assert.equal(group.status,200);
       const projectId = (await group.json()).id;
+      const previousReply = (await search("收到项目记录",projectId)).messages[0];
+      assert.equal(previousReply.project,"研究项目");
+      assert.equal(previousReply.taskId,null,"a moved draft is not a current task link for the old workspace");
+      assert.equal((await search("align prediction",projectId)).tasks[0].taskId,draft.id);
       const decision = {project:projectId,projectRevision:1,statement:"DECISION_FIXTURE_204",reason:"test",request:"record"};
       const created = await (await post("/api/projects/decisions",decision)).json();
       for (linkedProject of [false,true]) {
         expectedDecision = !linkedProject;
         if (linkedProject) assert.equal((await post("/api/projects/decisions",{...decision,...created,request:"retire",retired:true})).status,200);
+        assert.equal((await search("decision_fixture_204",projectId)).decisions.length,expectedDecision ? 1 : 0);
         historyDirectory = library; historyHits = undefined;
         assert.equal((await post("/api/chat",{text:linkedProject ? "查询整个项目记录" : "只查询当前目录"})).status,202);
         await waitFor(s => !s.busy && Array.isArray(historyHits));

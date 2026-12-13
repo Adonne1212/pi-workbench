@@ -81,6 +81,8 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       if (requests.at(-1).validator === stateValidator) return {status:304, ok:false};
       return {...json(200, state), headers:{get: () => stateValidator}};
     }
+    if (url === '/api/search') return json(200, {branch:state.branch, tasks:[], decisions:[],
+      messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',taskId:task.id}]});
     if (url.startsWith('/api/chat/history?')) return json(200, {branch:state.branch, more:false,
       messages:[{id:'earlier-message', role:'user', at:0, text:'早期记录'}]});
     if (url === '/api/skills') return json(200, { skills });
@@ -113,7 +115,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {}, confirm: confirmPublish }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -160,6 +162,28 @@ test('paging keeps the live window, preserves earlier text across polls and rese
   f.state.more = false;
   await f.poll();
   assert.deepEqual(ids(), ['user-one','reply']);
+});
+
+test("search jumps to an archived message without changing the draft or focus", async () => {
+  const f = fixture();
+  await f.settle();
+  f.state.branch = 'abc';
+  f.state.more = true;
+  await f.poll();
+  const modal = f.get('search-dialog');
+  modal.showModal = () => {modal.open = true;};
+  modal.close = () => {modal.open = false;};
+  f.get('prompt').value = '尚未发送的文字';
+  await f.get('prompt').fire('input');
+  await f.get('overview-tab').click();
+  await f.get('search-open').click();
+  f.get('record-query').value = '早期记录';
+  await f.get('search-form').requestSubmit();
+  await f.get('search-results').querySelector('.record-link').click();
+  assert.equal(modal.open,false);
+  assert.equal(f.document.activeElement.dataset.messageId,'earlier-message');
+  assert.equal(f.get('prompt').value,'尚未发送的文字');
+  assert.ok(!f.requests.some(r=>r.url === '/api/tasks/control' || r.url === '/api/chat'));
 });
 
 const editDraft = async f => {

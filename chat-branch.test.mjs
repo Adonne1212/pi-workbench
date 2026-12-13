@@ -244,6 +244,14 @@ test("real Pi pages beyond memory, excludes siblings and forks an archived user 
     app = await open();
     const live = await waitForState(app, s => s.messages.length === 100, "long transcript");
     assert.equal(live.more,true);
+    const search = (query, branch = live.branch) => post(app,"/api/search",{query,branch,project:""});
+    const hits = await (await search("记录 7")).json();
+    assert.equal(hits.messages.length,11);
+    assert.equal(hits.messages.at(-1).excerpt,"记录 7");
+    assert.equal((await (await search("旁支")).json()).messages.length,0);
+    assert.equal((await (await search("记录")).json()).messages.length,20);
+    assert.equal((await search("  ")).status,400);
+    assert.equal(provider.transcripts.length,1);
     const url = (branch,id) => app.origin + "/api/chat/history?branch=" + branch + "&before=" + id;
     const first = await fetch(url(live.branch,live.messages[0].id)).then(r=>r.json());
     assert.equal(first.messages.length,50);
@@ -257,6 +265,8 @@ test("real Pi pages beyond memory, excludes siblings and forks an archived user 
     const fork = await waitForState(app, s=>!s.busy && s.messages.at(-1)?.text === "回执 2","early fork");
     assert.deepEqual(provider.transcripts[1],[["user","开头"],["assistant","回执 1"],["user","重写"]]);
     assert.equal((await fetch(url(live.branch,live.messages[0].id))).status,409);
+    assert.equal((await search("记录")).status,409);
+    assert.equal((await (await search("记录",fork.branch)).json()).messages.length,0);
     const versionId = fork.messages[2].versions.find(v=>v.id !== edit.versionId).id;
     await checkedPost(app,"/api/chat/version",{messageId:edit.messageId,versionId},200);
     const restored = await waitForState(app,s=>s.messages.length === 100,"restored");

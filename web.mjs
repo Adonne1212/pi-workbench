@@ -72,7 +72,7 @@ export class PiConversation {
     const snapshot = store ? startup.then(state => transcript(this, state.sessionFile, this.accumulator)) : this.request("get_messages");
     Promise.all([startup, snapshot]).then(async ([state, transcript]) => {
       if (this.connection === "offline") return;
-      for (const message of transcript.messages ?? []) this.accumulator.record(message, false, true);
+      this.accumulator.restore(transcript.messages);
       await this.receipts?.recover(state.sessionFile);
       if (this.connection === "offline") return;
       const pendingFeedback = this.compaction;

@@ -857,7 +857,11 @@ function renderTimeline() {
   const reports = state.tasks.filter(t => currentReport(t)?.summary).sort((a, b) => b.report.at - a.report.at).slice(0, 12);
   const reportKey = t => [t.id, t.title, t.status, t.report.at, t.report.runId, t.report.summary, t.report.artifacts, t.run?.stopUnconfirmed, t.stopping];
   const dataKey = JSON.stringify([state.messages, reports.map(reportKey)]);
-  const key = JSON.stringify([dataKey, editingMessageId, [...messageEdits.keys()]]);
+  const last = state.messages.at(-1);
+  const retrySource = last?.role === "assistant" && last.error && !editingMessageId &&
+    !state.busy && !state.deliveryUnknown && state.connection === "online"
+    ? state.messages.findLast(message => message.role === "user") : null;
+  const key = JSON.stringify([dataKey, editingMessageId, [...messageEdits.keys()], retrySource?.id]);
   if (key === timelineKey && !versionAnchor) return;
   const firstPaint = !timelineDataKey, incoming = !firstPaint && dataKey !== timelineDataKey;
   timelineDataKey = dataKey; timelineKey = key;
@@ -874,6 +878,13 @@ function renderTimeline() {
   };
   const visible = new Set();
   for (const message of state.messages) { visible.add(message.id); addMessage(message); }
+  // Reuse the version editor. A failed turn may already have called tools,
+  // so opening this action must never submit the prompt or repeat work.
+  if (retrySource) {
+    const label = messageEdits.has(retrySource.id) ? "检查已保存的修改" : "检查原消息并重发";
+    items.push({ id: "retry:" + last.id, at: last.at, signature: JSON.stringify([retrySource, label]),
+      draw: () => button("text-button review-failed", label, () => correctMessage(retrySource)) });
+  }
   for (const record of messageEdits.values()) if (!visible.has(record.id)) {
     addMessage({ id: record.id, at: record.at || 0, role: "user", text: record.original }, true);
   }

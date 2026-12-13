@@ -100,7 +100,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       return { content: JSON.stringify({ outcome: "ready", summary: "Changed predict.mjs using method.pdf p. 2",
         artifacts: ["predict.mjs"], checks: [{id:"AC-01",status:"PASS",evidence:"numeric target check"}] }) };
     }
-    let rejectModel = false;
+    let rejectModel = false, retryCalls = null;
     const server = createServer(async (req, res) => {
       try {
         let raw = ""; for await (const chunk of req) raw += chunk;
@@ -108,7 +108,8 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
           res.writeHead(401, {"Content-Type":"application/json"});
           return res.end(JSON.stringify({error:{message:"Unauthorized secret-diagnostic-example"}}));
         }
-        const request = JSON.parse(raw), delta = answer(request);
+        const request = JSON.parse(raw), delta = retryCalls !== null ? {content:"已恢复对话"} : answer(request);
+        if (retryCalls !== null) retryCalls++;
         const event = (part, reason) => JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: request.model,
           choices: [{ index: 0, delta: part, finish_reason: reason }] });
         res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -244,6 +245,28 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.equal(failed.connection, "online");
       assert.equal(failed.modelResponse.reason, "模型访问验证失败");
       assert.doesNotMatch(JSON.stringify(failed), /secret-diagnostic-example/);
+      assert.ok((await app.close()).frontendStopped); app = null;
+      app = await openWebWorkbench(runtime, 0);
+      const restored = await waitFor(s=>s.connection==="online");
+      assert.equal(restored.modelResponse.status,"unknown");
+      assert.deepEqual(restored.messages.at(-1),failed.messages.at(-1));
+      const original = restored.messages.findLast(m=>m.role==="user");
+      assert.equal(original.text,"请说明当前项目的研究目标");
+      rejectModel = false; retryCalls = 0;
+      const retry = {messageId:original.id,text:original.text,clientMessageId:"reviewed-retry-after-restart"};
+      const replay = await post("/api/chat/edit",retry);
+      assert.equal(replay.status,202);
+      const retried = await waitFor(s=>!s.busy && s.messages.at(-1)?.text==="已恢复对话");
+      assert.equal(retried.modelResponse.status,"responded");
+      assert.equal((await post("/api/chat/edit",retry)).status,202);
+      assert.equal(retryCalls,1);
+      const current = retried.messages.findLast(m=>m.role==="user");
+      const prior = current.versions.find(v=>v.id!==current.versionId);
+      assert.equal((await post("/api/chat/version",{messageId:current.id,versionId:prior.id})).status,200);
+      const previous = await waitFor(s=>!s.busy && s.messages.at(-1)?.error);
+      assert.deepEqual(previous.messages.at(-1),failed.messages.at(-1));
+      assert.deepEqual(previous.tasks,restored.tasks);
+      assert.equal(previous.focus,restored.focus);
     } finally {
       if (app) await app.close();
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

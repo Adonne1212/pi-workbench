@@ -99,7 +99,7 @@ export class ChatVersions {
     await chat.receipts?.recover(file);
     const next = new MessageAccumulator();
     const { messages } = await transcript(chat, file, next);
-    for (const message of messages) next.record(message, true);
+    next.restore(messages);
     chat.accumulator = next;
     chat.selectSession(file);
   }

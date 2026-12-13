@@ -125,6 +125,8 @@ svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColo
 .chat-item.user { margin-left: 8%; }
 .chat-item.user .chat-content { padding: 14px 19px 18px; border: 1px solid #f3f0ec; background: #f5f6f8; border-radius: 12px; }
 .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.8; }
+.timeline .review-failed { display:flex; min-height:44px; margin-left:16px; }
+.review-failed + .chat-item { margin-top:27px; }
 .chat-item.error .chat-content { border-left: 3px solid #b47258; padding-left: 18px; }
 .text-button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 5px; color: var(--accent); font-size: 14px; line-height: 1.5; text-decoration: none; white-space: nowrap; }
 .text-button:hover { color: #443b33; text-decoration: underline; text-underline-offset: 3px; }

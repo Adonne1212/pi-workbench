@@ -88,6 +88,11 @@ export function modelEvent(event) {
 export class MessageAccumulator {
   compacted = false;
   constructor(limit = 120) { this.limit = limit; this.messages = new Map(); this.partial = null; }
+  restore(messages) {
+    // Persisted entries are final, including errors without any reply text.
+    // A live update may already have arrived while reading this snapshot.
+    for (const message of messages ?? []) this.record(message, true, true);
+  }
   record(message, terminal = false, onlyIfMissing = false) {
     if (message?.role === "compactionSummary") this.compacted = true;
     if (!["user", "assistant"].includes(message?.role) || !Number.isFinite(message.timestamp)) return;

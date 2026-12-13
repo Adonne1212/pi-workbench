@@ -438,6 +438,30 @@ test('selected skills missing from the catalog remain removable and refreshed ve
   assert.equal(f.task.selectedSkills.some(item => item.id === old.id), false); assert.equal(publish().disabled, false);
 });
 
+test('only the last settled failure offers a reviewed version retry without touching the main draft', async () => {
+  const f=fixture(); await f.settle();
+  const review=()=>f.get('timeline').querySelector('.review-failed');
+  const prompt=f.get('prompt'); prompt.value='下一条需求'; await prompt.fire('input');
+  f.state.messages.push({id:'answer',role:'assistant',at:2,error:true,text:'模型请求失败。'});
+  f.state.busy=true; await f.poll(); assert.ok(!review());
+  f.state.busy=false; f.state.deliveryUnknown=true; await f.poll(); assert.ok(!review());
+  f.state.deliveryUnknown=false; await f.poll(); await review().click();
+  assert.equal(f.get('message-edit-input').value,f.state.messages[0].text);
+  assert.equal(prompt.value,'下一条需求');
+  assert.ok(!review());
+  assert.ok(!f.requests.some(r=>r.url.startsWith('/api/chat')));
+  const field=f.get('message-edit-input'); field.value='已修改的要求'; await field.fire('input');
+  await inlineAction(f,'稍后再改').click();
+  assert.equal(review().textContent,'检查已保存的修改');
+  await review().click(); assert.equal(f.get('message-edit-input').value,'已修改的要求');
+  await inlineForm(f).fire('submit');
+  const edits=f.requests.filter(r=>r.url==='/api/chat/edit');
+  assert.equal(edits.length,1); assert.equal(edits[0].body.messageId,'user-one');
+  assert.equal(prompt.value,'下一条需求');
+  f.state.messages.push({id:'recovered',role:'assistant',at:3,text:'已恢复'}); await f.poll();
+  assert.ok(!review());
+});
+
 test('editing an old chat is inline, preserves the main draft and never changes a running task', async () => {
   const f = fixture(); f.task.status = 'running'; await f.settle(); await f.poll();
   const prompt = f.get('prompt'); prompt.value = '原来的未发草稿'; await prompt.fire('input');

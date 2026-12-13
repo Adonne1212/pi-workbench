@@ -11,10 +11,17 @@ test("conversation keeps whole turns and excludes unowned summaries and orphaned
   function lookup({id,text}) {
     assert.equal(text,"重复");
     assert.notEqual(id,"user:3");
-    return id === "user:1" ? "A" : null;
+    return id === "user:1" ? {kind:"task",taskId:"A"} : {kind:"global"};
   }
-  assert.deepEqual(selectConversation(messages,"A",lookup), [user(1), ...toolTurn, user(3), ...toolTurn]);
-  assert.deepEqual(selectConversation(messages,null,lookup), [user(2), {role:"assistant"}, user(3), ...toolTurn]);
-  assert.deepEqual(selectConversation(messages,"B",lookup), [user(3), ...toolTurn]);
-  assert.deepEqual(selectConversation(toolTurn,"B",lookup), []);
+  const tasks = {A:{workspace:{project:"root"}},B:{workspace:{project:"root"}}};
+  const select = id => selectConversation(messages,"task",{id,project:"root"},tasks,lookup);
+  assert.deepEqual(select("A"), [user(1), ...toolTurn, user(3), ...toolTurn]);
+  assert.deepEqual(selectConversation(messages,"global",null,tasks,lookup), [user(2), {role:"assistant"}, user(3), ...toolTurn]);
+  assert.deepEqual(select("B"), [user(3), ...toolTurn]);
+  assert.deepEqual(selectConversation(toolTurn,"task",null,tasks,lookup), []);
+  assert.deepEqual(selectConversation(messages,"terminal"),messages);
+  for (const scope of ["lookup","global","task"])
+    assert.deepEqual(selectConversation(messages,scope,null,tasks,()=>({kind:"changed"})),[user(3),...toolTurn]);
+  tasks.A.workspace.project="moved";
+  assert.deepEqual(select("A"),[user(3),...toolTurn]);
 });

@@ -410,10 +410,11 @@ test("real Pi saves a delayed draft without displacing the user's newer discussi
   });
 });
 
-test("real Pi selects workspace turns across focus, restart and fork", { timeout: 90000 }, async () => {
+for (const sameRoot of [true,false])
+test("real Pi selects task turns across focus, restart and fork " + (sameRoot ? "in one workspace" : "across workspaces"), { timeout: 90000 }, async () => {
   await withRealPi(async ({ runtime, directory, open, provider }) => {
-    const other = join(directory, "other");
-    await mkdir(other);
+    const other = sameRoot ? directory : join(directory, "other");
+    if (!sameRoot) await mkdir(other);
     const { a, b } = focusTasks(runtime.home, directory, other);
     let app = await open();
     async function discuss(task, text, n) {
@@ -421,18 +422,18 @@ test("real Pi selects workspace turns across focus, restart and fork", { timeout
       await checkedPost(app, "/api/chat", { text, expectedFocus:task.id, clientMessageId:"workspace-turn-" + n }, 202);
       return waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 " + n, text);
     }
-    await discuss(a, "原项目记录", 1);
-    await discuss(b, "另一个项目", 2);
-    assert.deepEqual(provider.transcripts[1], [["user","另一个项目"]]);
-    assert.ok(!provider.systemPrompts[1].includes("占用测试执行槽"));
+    await discuss(a, "原任务记录", 1);
+    await discuss(b, "另一个任务", 2);
+    assert.deepEqual(provider.transcripts[1], [["user","另一个任务"]]);
+    if (!sameRoot) assert.ok(!provider.systemPrompts[1].includes("占用测试执行槽"));
     assert.equal((await app.close()).frontendStopped, true);
     app = await open();
     const state = await discuss(a, "接着谈", 3);
-    const prefix = [["user","原项目记录"],["assistant","回执 1"]];
+    const prefix = [["user","原任务记录"],["assistant","回执 1"]];
     assert.deepEqual(provider.transcripts[2], [...prefix,["user","接着谈"]]);
     assert.equal(state.messages.length, 6);
     const recall = (taskId, query="") => checkedPost(app,"/api/search",{branch:state.branch,project:"",taskId,query},200);
-    assert.deepEqual((await recall(a.id)).messages.map(m=>m.excerpt),["接着谈","回执 3","原项目记录","回执 1"]);
+    assert.deepEqual((await recall(a.id)).messages.map(m=>m.excerpt),["接着谈","回执 3","原任务记录","回执 1"]);
     assert.deepEqual((await recall(b.id,"回执")).messages.map(m=>m.excerpt),["回执 2"]);
     assert.equal(provider.transcripts.length,3);
     assert.equal((await waitForState(app,s=>!s.busy,"discussion unchanged")).focus,a.id);
@@ -440,7 +441,7 @@ test("real Pi selects workspace turns across focus, restart and fork", { timeout
       text:"重新讨论", clientMessageId:"workspace-edit-4" }, 202);
     const forked=await waitForState(app, s => !s.busy && s.messages.at(-1)?.text === "回执 4", "fork");
     const history=await checkedPost(app,"/api/search",{branch:forked.branch,taskId:a.id,project:"",query:""},200);
-    assert.deepEqual(history.messages.map(m=>m.excerpt),["重新讨论","回执 4","原项目记录","回执 1"]);
+    assert.deepEqual(history.messages.map(m=>m.excerpt),["重新讨论","回执 4","原任务记录","回执 1"]);
     await checkedPost(app,"/api/search",{branch:state.branch,taskId:a.id,project:"",query:""},409);
     assert.deepEqual(provider.transcripts[3], [...prefix,["user","重新讨论"]]);
   });

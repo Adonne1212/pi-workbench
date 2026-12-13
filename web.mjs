@@ -28,6 +28,7 @@ const assets = new Map([
   ["/app.css", ["app.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/task-rules.js", ["task-rules.js", "text/javascript; charset=utf-8"]],
+  ["/report-search.js", ["report-search.js", "text/javascript; charset=utf-8"]],
   ["/search-view.js", ["search-view.js", "text/javascript; charset=utf-8"]],
   ["/decision-view.js", ["decision-view.js", "text/javascript; charset=utf-8"]],
   ["/ui-core.js", ["ui-core.js", "text/javascript; charset=utf-8"]],

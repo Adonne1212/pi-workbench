@@ -1,3 +1,4 @@
+import { reportPassages } from "./web/report-search.js";
 import { reportContent } from "./artifacts.mjs";
 import { userText } from "./rpc-stream.mjs";
 import { readEarlier } from "./chat-history.mjs";
@@ -33,29 +34,34 @@ function boundTask(tasks, binding) {
 
 // Filter tasks before reading stored text. Sort metadata first so that a
 // frequently edited task cannot displace a more recent result elsewhere.
-function reportMatches(store, tasks, query, maximum) {
+function reportMatches(store, tasks, query, maximum, offset) {
   const runs = [];
   for (const task of tasks) {
-    for (const report of [task.report,...(task.reportHistory ?? [])]) {
-      if (report?.runId) runs.push({task,report});
+    // Count every intervening version, even when the query does not match it.
+    let runsAgo = currentReport(task) ? 0 : 1;
+    for (const report of [task.report,...(task.reportHistory ?? []).slice().reverse()]) {
+      if (!report) continue;
+      if (report.runId) runs.push({task,report,runsAgo});
+      runsAgo++;
     }
   }
   const matches = [];
-  for (const {task,report} of runs.sort((a,b)=>b.report.at-a.report.at)) {
-    const excerpt = snippet(reportContent(store,task.id,report),query);
-    if (!excerpt) continue;
-    matches.push({taskId:task.id,runId:report.runId,at:report.at,excerpt,
+  for (const {task,report,runsAgo} of runs.sort((a,b)=>b.report.at-a.report.at)) {
+    const passages = reportPassages(reportContent(store,task.id,report),query,offset);
+    if (!passages) continue;
+    matches.push({taskId:task.id,runId:report.runId,at:report.at,runsAgo,...passages,
       historical:report !== currentReport(task),outcome:report.outcome});
     if (matches.length === maximum) break;
   }
   return matches;
 }
 
-export function recallResults(store, binding, keyword) {
+export function recallResults(store, binding, keyword, offset=0) {
+  if (!Number.isSafeInteger(offset) || offset<0) throw new Error("结果片段位置无效。");
   const task = boundTask(store.read().tasks,binding);
-  const query = keyword?.trim().toLowerCase();
+  const query = keyword?.trim();
   if (!query) throw new Error("请提供要在结果正文中查找的关键词。");
-  const reports = reportMatches(store,[task],query,9);
+  const reports = reportMatches(store,[task],query,9,offset);
   return {taskId:task.id,reports:reports.slice(0,8),more:reports.length>8};
 }
 
@@ -153,7 +159,7 @@ export async function searchRecords(store, chat, input) {
   };
   const visible = Object.values(tasks).filter(task =>
     !isTaskHidden(task) && (!selected || owners.get(task.workspace.project) === selected));
-  results.reports = reportMatches(store,visible,query,limit).map(hit=>({
+  results.reports = reportMatches(store,visible,input.query.trim(),limit).map(hit=>({
     ...hit,project:owners.get(tasks[hit.taskId].workspace.project)?.name
   }));
   for (const task of visible.sort((a,b) => b.updatedAt - a.updatedAt)) {

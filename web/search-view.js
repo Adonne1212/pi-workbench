@@ -36,7 +36,7 @@ export function createSearchView({ byId, el, button, post, getState, getProject,
       const row = el("article", "record-hit");
       const task = getState().tasks.find(t => t.id === hit.taskId);
       const kind = hit.runId ? (hit.historical ? "历史运行" : "本轮结果") : hit.origin ? "建稿原话 · 全局讨论" : hit.role ? (hit.role === "user" ? "你" : "Pi") : hit.revision ? "决定 v" + hit.revision : labels[task?.status];
-      row.append(el("div", "muted small", [taskId ? null : hit.project || "未分组目录",kind,date.format(hit.at)].filter(Boolean).join(" · ")));
+      row.append(el("div", "muted small", [taskId ? null : hit.project || "未分组目录",kind,hit.matchCount>1 ? hit.matchCount+" 处命中" : null,date.format(hit.at)].filter(Boolean).join(" · ")));
       if (hit.role) row.append(button("record-link", hit.excerpt, async () => {
         if (branch !== getState().branch) { status.textContent = "对话版本已变化，请重新查找。"; return; }
         status.textContent = "正在定位原文…";

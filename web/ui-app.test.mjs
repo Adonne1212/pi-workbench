@@ -82,7 +82,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       return {...json(200, state), headers:{get: () => stateValidator}};
     }
     if (url === '/api/search') return json(200, {branch:state.branch, tasks:[], decisions:[],
-      reports:body.query==="实测 & 判断" ? [{taskId:task.id,runId:"old",historical:true,excerpt:body.query,at:2}] : [],
+      reports:body.query==="实测 & 判断" ? [{taskId:task.id,runId:"old",historical:true,matchCount:3,excerpt:body.query,at:2}] : [],
       messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',origin:Boolean(body.taskId),taskId:task.id}]});
     if (url.startsWith('/api/chat/history?')) return json(200, {branch:state.branch, more:false,
       messages:[{id:'earlier-message', role:'user', at:0, text:'早期记录'}]});
@@ -213,7 +213,7 @@ test("result search links to a specific historical run without changing task or 
   const query="实测 & 判断";
   f.get("record-query").value=query; await f.get("search-form").requestSubmit();
   const result=f.get("search-results");
-  assert.match(result.textContent,/历史运行/);
+  assert.match(result.textContent,/历史运行.*3 处命中/);
   const link=result.querySelector("a");
   assert.equal(link.href,"/api/tasks/draft-one/reports/old/open#find="+encodeURIComponent(query));
   assert.equal(link.target,"_blank");

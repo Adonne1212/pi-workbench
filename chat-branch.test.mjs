@@ -227,7 +227,7 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
       const task=store.create({title,objective:"整理",acceptance:["完整"],mode:"read",
         workspace:{cwd:directory,root:directory,project:directory,branch:null,commit:null}});
       const run=store.reserve();
-      store.finish(task.id,run.run.id,{outcome:"ready",summary:"前文".repeat(3000)+"校验码"+marker});
+      store.finish(task.id,run.run.id,{outcome:"ready",summary:"# 校验码\n核对校验码\n"+"前文".repeat(3000)+"校验码"+marker});
       return task.id;
     };
     const id=complete("秋季","秋叶726");
@@ -241,7 +241,8 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
     const after=await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 2","result search");
     const result=JSON.parse(provider.lastTool);
     assert.equal(result.reports.length,1);
-    assert.match(result.reports[0].excerpt,/秋叶726/);
+    assert.equal(result.reports[0].matchCount,3);
+    assert.match(result.reports[0].additionalExcerpts[0],/秋叶726/);
     assert.doesNotMatch(provider.lastTool,/春雷917/);
     assert.equal(after.focus,id);
   });

@@ -19,7 +19,7 @@ const CHAT_KEY = "pi-workbench:composer:v2";
 const EDIT_KEY = "pi-workbench:message-edits:v1";
 const messageEdits = new Map();
 let editingMessageId = null, inlineEditor = null, inlineSending = false;
-let switchingVersion = false, versionAnchor = null, refreshSequence = 0;
+let switchingFocus = false, switchingVersion = false, versionAnchor = null, refreshSequence = 0;
 let timelineRows = new Map();
 const draftRecords = new Map();
 const actionRecords = new Map(), openTaskActions = new Map(), pendingTaskActions = new Map(), taskFeedback = new Map();
@@ -230,11 +230,12 @@ function layout() {
   ui["task-tab"].textContent = newDraft || task?.status === "draft" ? "简报" : task ? "结果" : "任务";
   if (ui["workspace-title"]) ui["workspace-title"].textContent = view === "overview" ? "工作概览" : view === "chat" ? "工作台对话" : task?.title || (newDraft ? "新建任务简报" : "任务");
   ui["pane-hint"].textContent = view === "overview" ? "按当前任务状态整理 · 不自动发布或执行" : view === "chat"
-    ? (focus ? "全局对话 · 当前关注：" + focus.title : "全局对话 · 讨论清楚后再发布任务")
+    ? (focus ? taskOrigin(focus) + " · " + focus.title : "全局对话 · 讨论清楚后再发布任务")
     : task?.run?.stopUnconfirmed ? "停止尚未确认 · 请先核实进程状态"
     : (newDraft || task?.status === "draft") ? "尚未发布 · 确认简报后再执行"
     : task?.status === "ready" ? "待你审核 · 先检查交付物与未完成事项" : "任务结果、交付物与执行证据";
   ui["pane-hint"].title = ui["pane-hint"].textContent;
+  byId("global-discussion").hidden = view !== "chat" || !focus;
 }
 function sidebarFocusable() {
   return Array.from(ui.sidebar.querySelectorAll("button, summary, a[href], input, select, textarea, [tabindex]"))
@@ -254,13 +255,19 @@ function toggleSidebar() {
   if (mobile.matches) (sidebarFocusable()[0] || ui.sidebar).focus({ preventScroll: true });
 }
 async function control(task, action, value, record = null) {
-  const mutation = action !== "focus"; let applied = false, restoreActionFocus = false;
+  const mutation = action !== "focus" && action !== "unfocus";
+  if (!mutation) {
+    if (switchingFocus || waitForComposerSend() || (composerDirty && !saveComposer())) return false;
+    switchingFocus = true; renderComposer();
+  }
+  let applied = false, restoreActionFocus = false;
   if (mutation && pendingTaskActions.has(task.id)) return false;
   if (mutation) pendingTaskActions.set(task.id, action);
   if (record) { record.pending = true; record.error = ""; }
   if (mutation) renderTask();
   try {
     let payload = { id: task.id, action, value };
+    if (!mutation) payload.expectedFocus = state.focus ?? null;
     if (record) {
       const expectedReview = record.kind === "accept" ? record.reviewToken : undefined;
       const signature = JSON.stringify([action, value, expectedReview]);
@@ -270,7 +277,7 @@ async function control(task, action, value, record = null) {
     }
     const result = await post("/api/tasks/control", payload);
     const changed = replaceTask(result.task || result);
-    if (action === "focus") state.focus = changed.id;
+    if (!mutation) state.focus = action === "focus" ? changed.id : null;
     if (record) {
       restoreActionFocus = actionForm === record && view === "task" && focusedTask()?.id === task.id;
       closeAction(record, true);
@@ -291,6 +298,7 @@ async function control(task, action, value, record = null) {
     else showNotice(error.message);
     return false;
   } finally {
+    if (!mutation) { switchingFocus = false; renderComposer(); }
     if (mutation) pendingTaskActions.delete(task.id);
     if (record) record.pending = false;
     if (mutation) { detailKey = ""; render(); }
@@ -344,6 +352,9 @@ function taskGroup(title, key, hasHold, className) {
 }
 let labelsByRoot = new Map();
 function projectName(task) { return labelsByRoot.get(task.workspace?.projectRoot) || task.workspace?.projectName || folder(task.workspace?.cwd); }
+function taskOrigin(task, owner = state.projects?.find(p => p.id === task.projectId)?.name) {
+  return [...new Set([owner, projectName(task)].filter(Boolean))].join(" / ") || "未指定目录";
+}
 function renderSidebar() {
   const selectedId = view === "overview" ? null : view === "task" ? viewTaskId || state.focus : state.focus;
   const owners = new Map((state.projects || []).map(p => [p.id,p.name]));
@@ -369,7 +380,7 @@ function renderSidebar() {
     }
     const row = button("task-row", "", () => openTask(task)); row.dataset.taskId = task.id;
     row.setAttribute("aria-current", String(!newDraft && task.id === selectedId)); row.title = task.title;
-    const meta = el("span", "task-row-meta"); meta.append(statusPill(task), el("span", "task-dir", projectName(task)));
+    const meta = el("span", "task-row-meta"); meta.append(statusPill(task), el("span", "task-dir", taskOrigin(task, owners.get(task.projectId))));
     row.append(el("span", "task-row-title", task.title || "未命名草稿"), meta); section.append(withVisibilityControl(task,row,"sidebar"));
   }
   if (!rows.length) rows.push(el("p", "empty-list", taskSearch ? "没有匹配的任务。试试其他关键词。" : filter === "all" ? "可以先聊一个想法，或写一份任务草稿。" : "暂时没有待处理事项。"));
@@ -500,9 +511,7 @@ function renderOverview() {
     copy.append(el("strong", "", task.title || "未命名草稿"));
     const hint = detail && hints.get(task.id);
     if (hint) copy.append(el("span", "desk-hint", hint));
-    const directory = projectName(task);
-    const owner = names.get(task.projectId);
-    meta.append(el("span", "", [...new Set([!project && owner, directory].filter(Boolean))].join(" / ") || "未指定目录"));
+    meta.append(el("span", "", taskOrigin(task, project ? null : names.get(task.projectId))));
     if (date(task.updatedAt)) meta.append(el("span", "", "更新 " + date(task.updatedAt)));
     copy.append(meta); row.append(copy,statusPill(task),el("span","desk-arrow","→"));
     return row;
@@ -780,7 +789,7 @@ function reportCard(task) {
   const report = currentReport(task), node = el("article", "report-card"), top = el("div", "report-top");
   top.append(el("h3", "", task.title), statusPill(task));
   const preview = markdown(report.summary || ""); preview.classList.add("report-excerpt");
-  node.append(top, preview);
+  node.append(el("p","report-origin",taskOrigin(task)),top, preview);
   if (report.artifacts?.length) {
     const links=el("ul","report-links");
     report.artifacts.forEach((path,index)=>{ if(typeof path==="string" && path){ const li=el("li"); li.append(artifactLink(task,path,index)); links.append(li); } });
@@ -855,7 +864,7 @@ async function loadEarlier(untilId, current = () => true) {
 function renderTimeline() {
   ui.earlier.hidden = !state.more || !state.messages.length;
   const reports = state.tasks.filter(t => currentReport(t)?.summary).sort((a, b) => b.report.at - a.report.at).slice(0, 12);
-  const reportKey = t => [t.id, t.title, t.status, t.report.at, t.report.runId, t.report.summary, t.report.artifacts, t.run?.stopUnconfirmed, t.stopping];
+  const reportKey = t => [t.id, t.title, taskOrigin(t), t.status, t.report.at, t.report.runId, t.report.summary, t.report.artifacts, t.run?.stopUnconfirmed, t.stopping];
   const dataKey = JSON.stringify([state.messages, reports.map(reportKey)]);
   const last = state.messages.at(-1);
   const retrySource = last?.role === "assistant" && last.error && !editingMessageId &&
@@ -1785,7 +1794,8 @@ function renderComposer() {
   }
   const versionBusy = state.busy || sending || inlineSending || switchingVersion || state.connection !== "online";
   for (const control of ui.timeline.querySelectorAll(".version-step")) control.disabled = versionBusy || control.dataset.versionAvailable !== "true";
-  ui.send.disabled = !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
+  byId("global-discussion").disabled = switchingFocus || !ownerReady || versionBusy || voiceBusy || Boolean(pendingSubmission?.uncertain);
+  ui.send.disabled = switchingFocus || !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
   ui.send.hidden = Boolean(state.busy); ui.stop.hidden = !state.busy;
   ui.activity.hidden = !(state.busy || sending || state.compaction);
   ui["activity-label"].textContent = (state.busy && state.modelResponse?.status === "retrying" && "正在重试模型请求") || (state.busy && state.activity) || state.compaction?.message || "正在发送";
@@ -1850,6 +1860,10 @@ ui["filter-all"].onclick = () => { filter = "all"; renderSidebar(); };
 ui["filter-attention"].onclick = () => { filter = "attention"; renderSidebar(); };
 ui["filter-hidden"].onclick = () => { filter = "hidden"; renderSidebar(); };
 ui["new-task"].onclick = () => { newDraft = false; actionForm = null; replaceComposer(""); };
+byId("global-discussion").onclick = async () => {
+  const task = state.tasks.find(item => item.id === state.focus);
+  if (task && await control(task,"unfocus") && view === "chat") ui.prompt.focus();
+};
 ui["overview-tab"].onclick = () => setView("overview"); ui["chat-tab"].onclick = () => setView("chat"); ui["task-tab"].onclick = () => setView("task");
 const viewTabs = [ui["overview-tab"], ui["chat-tab"], ui["task-tab"]];
 for (const [index, tab] of viewTabs.entries()) tab.addEventListener("keydown", event => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); const target = event.key === "Home" ? viewTabs[0] : event.key === "End" ? viewTabs.at(-1) : viewTabs[(index + (event.key === "ArrowRight" ? 1 : -1) + viewTabs.length) % viewTabs.length]; target.click(); target.focus(); } });

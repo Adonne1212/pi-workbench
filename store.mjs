@@ -335,8 +335,12 @@ export class TaskStore {
       }
       switch (action) {
         case "focus":
-          state.focus = task.id;
-          break;
+        case "unfocus":
+          if ((action === "unfocus" && id !== state.focus) ||
+              (options.expectedFocus !== undefined && options.expectedFocus !== state.focus))
+            throw new Error("讨论任务已切换，请核对当前关注后重试。");
+          state.focus = action === "focus" ? task.id : null;
+          return task;
         case "resume":
           if (task.status === "draft") throw new Error("草稿尚未发布，请先确认内容并发布。");
           if (task.run?.stopUnconfirmed) throw new Error("上次工具进程尚未确认停止，不能重新执行。请先核对进程状态。");
@@ -394,7 +398,7 @@ export class TaskStore {
       }
       if (clientActionId) task.controlReceipts = [...(task.controlReceipts || []), { id: clientActionId, fingerprint, at: Date.now() }];
       if (task.hiddenAtVersion && !isTaskHidden(task)) delete task.hiddenAtVersion;
-      if (action !== "focus") task.updatedAt = Date.now();
+      task.updatedAt = Date.now();
       return task;
     });
   }

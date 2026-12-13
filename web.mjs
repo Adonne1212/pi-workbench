@@ -458,8 +458,8 @@ export async function openWebWorkbench(runtime, port = 4173) {
           try { json(200, publicTask(store.setVisibility(body.id, body.hidden, body.expectedVersion))); }
           catch (error) { throw new HttpError(409,error.message); }
         } else if (url.pathname === "/api/tasks/control") {
-          if (!["focus", "resume", "pause", "priority", "note", "accept"].includes(body.action) || typeof body.id !== "string") throw new HttpError(400, "请选择有效的任务操作。");
-          try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedReview: body.expectedReview, clientActionId: body.clientActionId }))); }
+          if (!["focus", "unfocus", "resume", "pause", "priority", "note", "accept"].includes(body.action) || typeof body.id !== "string" || !body.id) throw new HttpError(400, "请选择有效的任务操作。");
+          try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedFocus: body.expectedFocus, expectedReview: body.expectedReview, clientActionId: body.clientActionId }))); }
           catch (error) { throw new HttpError(409, error.message); }
         } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/rebind", "/api/drafts/publish"].includes(url.pathname)) {
           try {

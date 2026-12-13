@@ -28,7 +28,7 @@
     <main class="main" id="main-workspace" tabindex="-1">
       <header class="pane-header">
         <button class="icon-button mobile-tasks" type="button" id="show-tasks" aria-label="打开任务列表" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-        <div class="pane-context"><h1 id="workspace-title">工作台对话</h1><span id="pane-hint" class="pane-hint">先讨论，再发布</span></div>
+        <div class="pane-context"><h1 id="workspace-title">工作台对话</h1><div class="discussion-scope"><span id="pane-hint" class="pane-hint">先讨论，再发布</span><button id="global-discussion" type="button" class="text-button" title="保留任务和草稿，继续不绑定任务的讨论" hidden>回到全局</button></div></div>
         <div class="header-controls"><div class="view-tabs" role="tablist" aria-label="工作区视图"><button type="button" id="overview-tab" role="tab" aria-selected="false" aria-controls="overview-panel" tabindex="-1">案头</button><button type="button" id="chat-tab" role="tab" aria-selected="true" aria-controls="chat-panel">对话</button><button type="button" id="task-tab" role="tab" aria-selected="false" aria-controls="task-panel">任务</button></div><button class="reading-toggle" id="reading-toggle" type="button" aria-pressed="false" title="隐藏目录与页边注">专注阅读</button></div>
       </header>
       <div id="notice" class="notice" hidden><p id="notice-message" role="status" aria-live="polite" aria-atomic="true"></p><div class="notice-actions"><button type="button" id="notice-action" class="text-button" hidden>查看语音说明</button><button type="button" id="notice-close" class="text-button" aria-label="关闭这条提示">关闭</button></div></div>

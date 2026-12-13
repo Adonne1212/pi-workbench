@@ -50,6 +50,15 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       function: { name, arguments: JSON.stringify(args) } }] });
     function answer(request) {
       const last = request.messages.at(-1);
+      if (JSON.stringify(last).includes("global-discussion-710")) {
+        const payload = JSON.stringify(request.messages);
+        // The original request created this task from global discussion. Its
+        // complete turn belongs here, but later task-only exchanges do not.
+        assert.ok(payload.includes("请用选定论文的第二页整理一个代码任务草稿"));
+        for (const marker of [historyMarker,"DECISION_FIXTURE_204","收到项目记录","进度已查阅"])
+          assert.ok(!payload.includes(marker), "unexpected marker "+marker+" in "+request.messages.filter(m=>JSON.stringify(m).includes(marker)).map(m=>m.role).join(","));
+        return {content:"全局讨论已收到"};
+      }
       const previous = request.messages.findLast(m => m.role === "assistant" && m.tool_calls)?.tool_calls[0].function.name;
       if (request.tools?.some(item => item.function.name === "workbench_create")) {
         if (recallRequest) {
@@ -204,6 +213,13 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.deepEqual(afterForeign.tasks,beforeRecall.tasks);
       assert.equal(recallResult.project.goal,"核对插图");
       assert.equal(recallResult.total,0);
+      const changeFocus = (action,expectedFocus)=>post("/api/tasks/control",{id:draft.id,action,expectedFocus});
+      assert.equal((await changeFocus("unfocus",draft.id)).status,200);
+      assert.equal((await post("/api/chat",{text:"global-discussion-710",expectedFocus:null})).status,202);
+      const globalTurn = await waitFor(s=>!s.busy && s.messages.at(-1)?.text==="全局讨论已收到");
+      assert.equal(globalTurn.focus,null);
+      assert.deepEqual(globalTurn.tasks,afterForeign.tasks);
+      assert.equal((await changeFocus("focus",null)).status,200);
       recallRequest = undefined;
       for (linkedProject of [false,true]) {
         expectedDecision = !linkedProject;

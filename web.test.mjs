@@ -85,6 +85,16 @@ test("the browser uses the durable task, streams replies, and requires same-orig
     const accepted = await poll(reply.headers.get("etag"));
     assert.equal(accepted.status, 200);
     assert.equal((await accepted.json()).tasks[0].accepted.note, "验收记录完整");
+    const saved=store.read();
+    const change=(action,expectedFocus)=>post("/api/tasks/control",{id:task.id,action,expectedFocus});
+    assert.equal((await change("unfocus",null)).status,409);
+    assert.deepEqual(store.read(),saved);
+    assert.equal((await change("unfocus",task.id)).status,200);
+    assert.deepEqual(store.read(),{...saved,focus:null});
+    assert.equal((await change("focus",task.id)).status,409);
+    assert.equal((await post("/api/chat",{text:"过期消息",expectedFocus:task.id})).status,409);
+    assert.equal((await change("focus",null)).status,200);
+    assert.deepEqual(store.read(),saved);
   } finally {
     await app?.close();
     store.close();

@@ -97,6 +97,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       const commit = () => {
         if (body.clientActionId && actionReceipts.has(body.clientActionId)) return json(200, target);
         if (body.action === 'focus') state.focus = target.id;
+        if (body.action === 'unfocus') state.focus = null;
         if (body.action === 'note') target.notes.push(body.value);
         if (body.action === 'accept') { target.status = 'done'; target.accepted = { note: body.value }; }
         if (body.clientActionId) actionReceipts.set(body.clientActionId, true);
@@ -238,6 +239,34 @@ const inlineForm = f => f.get('timeline').querySelector('.message-edit-form');
 const inlineAction = (f, label) => inlineForm(f)?.querySelectorAll('button').find(node => node.textContent === label);
 const messageDrafts = f => JSON.parse(f.storage.get('pi-workbench:message-edits:v1') || '{"drafts":[]}');
 
+test('same-title report identifies its origin and global discussion preserves both composers', async () => {
+  const f=fixture(); f.task.projectId='a'; f.task.status='running';
+  f.state.projects=[{id:'a',name:'松针研究'},{id:'b',name:'云杉研究'}];
+  f.state.tasks.push({...structuredClone(f.task),id:'b-task',projectId:'b',status:'ready',report:{at:2,summary:'样本已整理'}});
+  await f.settle(); await f.poll();
+  const input=f.get('prompt'), global=f.get('global-discussion');
+  input.value='松针草稿'; await input.fire('input');
+  assert.match(f.get('pane-hint').textContent,/松针研究/);
+  const report=()=>f.get('timeline').querySelector('.report-card');
+  assert.match(report().textContent,/云杉研究/);
+  f.state.projects[1].name='云杉二期'; await f.poll();
+  assert.match(report().textContent,/云杉二期/);
+  await report().querySelector('button').click();
+  assert.equal(global.hidden,true); assert.equal(f.state.focus,f.task.id);
+  await f.get('chat-tab').click();
+  assert.equal(input.value,'松针草稿');
+  await global.click(); await f.settle();
+  assert.equal(f.state.focus,null); assert.equal(input.value,''); assert.equal(global.hidden,true);
+  assert.equal(f.requests.filter(r=>r.body?.action==='unfocus')[0].body.expectedFocus,f.task.id);
+  input.value='假期安排'; await input.fire('input');
+  await f.get('task-list').querySelectorAll('button').find(n=>n.dataset.taskId===f.task.id).click();
+  await f.get('detail-body').querySelectorAll('button').find(n=>n.textContent==='转到对话讨论此任务').click();
+  assert.equal(input.value,'松针草稿'); await global.click();
+  assert.equal(input.value,'假期安排');
+  assert.equal(f.task.status,'running');
+  assert.equal(f.requests.filter(r=>r.url==='/api/chat').length,0);
+});
+
 test('global conversation keeps its history and shows server focus independently of the viewed task', async () => {
   const f = fixture();
   f.state.tasks.push({ ...structuredClone(f.task), id: 'finished-two', title: '材料整理', status: 'done', updatedAt: 2 });
@@ -245,7 +274,7 @@ test('global conversation keeps its history and shows server focus independently
   f.state.messages.push({ id: 'user-two', role: 'user', at: 2, text: '另一项工作的讨论仍在这里' });
   await f.settle();
   assert.equal(f.get('workspace-title').textContent, '工作台对话');
-  assert.match(f.get('pane-hint').textContent, /全局对话.*论文任务/);
+  assert.match(f.get('pane-hint').textContent, /project · 论文任务/);
   assert.equal(f.get('prompt').getAttribute('aria-describedby'), 'pane-hint');
   assert.deepEqual(f.get('task-list').querySelectorAll('.task-group-label').map(node => node.textContent), ['进行中', '需要处理', '最近完成']);
 
@@ -257,7 +286,7 @@ test('global conversation keeps its history and shows server focus independently
   const discuss = f.get('detail-body').querySelectorAll('button').find(node => node.textContent === '转到对话讨论此任务');
   await discuss.click(); await f.settle();
   assert.equal(f.state.focus, 'finished-two');
-  assert.match(f.get('pane-hint').textContent, /全局对话.*材料整理/);
+  assert.match(f.get('pane-hint').textContent, /project · 材料整理/);
   await f.get('task-list').querySelectorAll('button').find(node => node.dataset.taskId === 'finished-two').click();
   f.state.focus = 'draft-one'; await f.poll();
   assert.equal(f.get('workspace-title').textContent, '材料整理', 'viewed task does not silently follow an external focus change');
@@ -1468,6 +1497,9 @@ test('a failed storage write cannot silently move unsaved input to another task'
   const f = fixture({ storageFailures }); await f.settle();
   storageFailures.add('pi-workbench:composer:v2');
   f.get('prompt').value = '只能暂存在输入框的内容'; await f.get('prompt').fire('input');
+  await f.get('global-discussion').click();
+  assert.equal(f.state.focus,f.task.id);
+  assert.equal(f.requests.some(r=>r.body?.action==='unfocus'),false);
   f.state.focus = null; await f.poll();
   assert.equal(f.get('send').disabled, true);
   assert.equal(f.get('prompt').value, '只能暂存在输入框的内容');

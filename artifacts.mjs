@@ -69,6 +69,23 @@ function page(res, title, body, markdown = false, status = 200) {
     escape(title) + '</title><link rel="stylesheet" href="/app.css"><body class="artifact-page"><main class="artifact-reader"><h1>' +
     escape(title) + '</h1>' + body + '</main>' + (markdown ? '<script type="module" src="/artifact-reader.js"></script>' : '') + '</body></html>');
 }
+export function serveReportText(res, store, taskId, runId, viewing) {
+  const task = store.read().tasks[taskId];
+  const report = task && [task.report, ...(task.reportHistory ?? [])].find(item => item?.runId === runId && item.fullText);
+  const row = report && store.db.prepare("SELECT content FROM report_text WHERE task=? AND run=?").get(taskId,runId);
+  if (!row) throw failure(404, "找不到这次运行的结果全文。");
+  const content = Buffer.from(row.content);
+  if (!viewing) {
+    res.writeHead(200, {"Content-Type":"text/markdown; charset=utf-8",
+      "Content-Disposition":'attachment; filename="report-' + runId + '.md"'});
+    res.end(content);
+    return;
+  }
+  const download = "/api/tasks/" + encodeURIComponent(taskId) + "/reports/" + encodeURIComponent(runId);
+  page(res, task.title, '<nav><a href="' + download + '">下载全文 Markdown</a></nav><pre id="source">' +
+    escape(content.toString("utf8")) + '</pre>', true);
+}
+
 export async function serveArtifact(res, store, task, index, url, viewing) {
   try { await sendArtifact(res,store,task,index,url,viewing); }
   catch (error) {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { workerReport } from "./prompt.mjs";
 import { TaskStore } from "./store.mjs";
 import { openWebWorkbench } from "./web.mjs";
 
@@ -34,6 +35,43 @@ async function setup() {
 
 const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
   checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
+
+test("long report text survives restart and another run without becoming a file or expanding state",async()=>{
+  const f=await setup();
+  try {
+    const draft=await (await f.post("/api/drafts/create",fields(f.directory))).json();
+    const id=draft.id;
+    f.store.publishDraft(id,1,{source:"web"});
+    const run=f.store.reserve().run.id;
+    const text="# 整理结果\n\n"+"读".repeat(3991)+"🌱".repeat(10)+"\n\n<script>尾部原文</script>";
+    f.store.finish(id,run,workerReport(JSON.stringify({outcome:"ready",summary:text})));
+    await f.restart();
+    const state=await f.state(),task=state.tasks.find(t=>t.id===id);
+    assert.ok(task.report.fullText);
+    assert.deepEqual(task.report.artifacts,[]);
+    assert.equal(task.status,"ready");
+    assert.ok(!JSON.stringify(state).includes("尾部原文"));
+    assert.ok(task.report.summary.isWellFormed());
+    const path=(id,run)=>f.app.origin+"/api/tasks/"+id+"/reports/"+run;
+    const page=await fetch(path(id,run)+"/open");
+    assert.equal(page.status,200);
+    const html=await page.text();
+    assert.match(html,/&lt;script&gt;尾部原文&lt;\/script&gt;/);
+    assert.ok(!html.includes("<script>尾部原文"));
+    assert.equal((await fetch(path("unknown",run))).status,404);
+    assert.equal((await fetch(path(id,"unknown"))).status,404);
+    f.store.control("resume",id);
+    const next=f.store.reserve().run.id;
+    const second="第二次".repeat(2000);
+    f.store.finish(id,next,workerReport(second));
+    const latest=(await f.state()).tasks.find(t=>t.id===id);
+    assert.equal(latest.reportHistory[0].runId,run);
+    assert.ok(latest.reportHistory[0].fullText);
+    assert.ok(latest.report.limitations.length);
+    assert.equal(await (await fetch(path(id,run))).text(),text);
+    assert.equal(await (await fetch(path(id,next))).text(),second);
+  } finally {await f.close();}
+});
 
 test("UTF-8 transport accepts full Chinese drafts and messages while retaining route limits", async () => {
   const f=await setup();

@@ -144,6 +144,7 @@ export class TaskStore {
     this.db = new DatabaseSync(join(directory, "tasks.sqlite"));
     this.db.exec("PRAGMA busy_timeout=5000");
     this.db.exec("CREATE TABLE IF NOT EXISTS paper_excerpts (task TEXT, source TEXT, excerpt TEXT NOT NULL, PRIMARY KEY(task, source))");
+    this.db.exec("CREATE TABLE IF NOT EXISTS report_text (task TEXT, run TEXT, content BLOB NOT NULL, PRIMARY KEY(task, run))");
     this.db.exec("CREATE TABLE IF NOT EXISTS artifact_versions (task TEXT, run TEXT, position INTEGER, content BLOB NOT NULL, PRIMARY KEY(task, run, position))");
     this.db.exec("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
     this.db.exec("CREATE TABLE IF NOT EXISTS prompt_focus (id INTEGER PRIMARY KEY CHECK(id=1), prompt TEXT NOT NULL, focus TEXT)");
@@ -507,6 +508,14 @@ export class TaskStore {
         reviewStatus: "pending", notesDelivered: delivered, notesQueued: report.notesQueued ?? delivered,
         reportedChecks: report.reportedChecks ?? [], limitations: report.limitations ?? [],
       };
+      // Save the full result in the same transaction. Polling, review tokens
+      // and subsequent model prompts only need a bounded preview.
+      if (task.report.summary.length > 4000) {
+        this.db.prepare("INSERT INTO report_text(task, run, content) VALUES(?,?,?)")
+          .run(id, runId, Buffer.from(task.report.summary));
+        task.report.summary = task.report.summary.slice(0,3999).replace(/[\uD800-\uDBFF]$/, "") + "…";
+        task.report.fullText = true;
+      }
       if (task.sources?.length) task.report.sourceReads = [...(task.run.sourceReads ?? [])];
       if (report.stopUnconfirmed) task.run.stopUnconfirmed = true;
       if (pendingNotes) task.report.next = "Review the update received at the end of the run and continue.";

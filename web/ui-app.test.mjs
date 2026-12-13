@@ -270,6 +270,17 @@ test('the conversation result and the review use the same versioned deliverable 
   }
 });
 
+test("long written results open from the timeline, current review and corresponding previous run",async()=>{
+  const f=fixture(); f.task.status="ready";
+  f.task.report={summary:"本轮…",at:100,runId:"current",fullText:true,artifacts:[]};
+  f.task.reportHistory=[{summary:"上轮…",at:50,runId:"previous",fullText:true,artifacts:[]}];
+  await f.settle(); await f.get("task-tab").click();
+  const links=id=>f.get(id).querySelectorAll(".artifact-name").map(a=>a.href);
+  const path=run=>"/api/tasks/draft-one/reports/"+run+"/open";
+  assert.deepEqual(links("timeline"),[path("current")]);
+  assert.deepEqual(links("detail-body"),[path("current"),path("previous")]);
+});
+
 const editMessage = async (f, id = 'user-one') => {
   const trigger = f.get('timeline').querySelectorAll('button').find(node => node.dataset.editMessage === id);
   assert.ok(trigger, 'message edit trigger exists: ' + id); await trigger.click();

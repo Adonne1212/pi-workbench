@@ -15,7 +15,7 @@ export function workerReport(text) {
       return {
         // Completion is a submission for review, never a model-side acceptance.
         outcome: data.outcome === "complete" ? "ready" : data.outcome,
-        summary: data.summary.slice(0, 4000),
+        summary: data.summary,
         next: typeof data.next === "string" ? data.next.slice(0, 1600) : "",
         artifacts: Array.isArray(data.artifacts) ? data.artifacts.filter(item => typeof item === "string")
           .slice(0, 12).map(item => item.slice(0, 500)) : [],
@@ -31,7 +31,7 @@ export function workerReport(text) {
     if (!(error instanceof SyntaxError)) throw error;
   }
   return {
-    outcome: "ready", summary: reply.slice(0, 4000) || "执行器没有返回结果报告。",
+    outcome: "ready", summary: reply || "执行器没有返回结果报告。",
     next: "报告格式未通过解析，请查看执行会话并核对实际交付。", artifacts: [],
     reportedChecks: [], limitations: ["执行器未提供可解析的结构化回报，尚未验收。"],
   };

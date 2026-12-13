@@ -11,7 +11,7 @@ import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
 import { createJsonLineReader, MessageAccumulator, modelEvent } from "./rpc-stream.mjs";
 import { selectSources, sourceLabel } from "./paper-sources.mjs";
 import { servePaperSource } from "./paper-view.mjs";
-import { serveArtifact } from "./artifacts.mjs";
+import { serveArtifact, serveReportText } from "./artifacts.mjs";
 import { compactionUpdate } from "./compaction.mjs";
 import { listExistingSkills, verifySelectedSkills } from "./skills.mjs";
 import { recheckStopped } from "./stop-recovery.mjs";
@@ -267,7 +267,7 @@ async function jsonBody(req, limit) {
 export function publicTask(task) {
   let report = task.status === "running" ? null : task.report;
   if (report && isBranchBlock(task)) report = { ...report, summary: report.summary?.startsWith("工作区状态变化：") ? report.summary : "任务登记的位置或分支已变化。", next: "查看原分支、当前分支及上次成果，选择续做位置。" };
-    if (report?.summary && /```(?:json)?[ \t]*\r?\n/.test(report.summary)) {
+  if (!report?.fullText && report?.summary && /```(?:json)?[ \t]*\r?\n/.test(report.summary)) {
     const parsed = workerReport(report.summary);
     if (parsed.summary !== report.summary && !parsed.limitations.includes("执行器未提供可解析的结构化回报，尚未验收。")) {
       // Presentation only: keep the authoritative artifacts, review and run evidence.
@@ -283,7 +283,7 @@ export function publicTask(task) {
     steps: task.steps ?? [], constraints: task.constraints ?? [], deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [],
     sources: (task.sources ?? []).map(sourceLabel), selectedSkills: task.selectedSkills ?? [],
     updatedAt: task.updatedAt, createdAt: task.createdAt, report,
-    reportHistory: (task.reportHistory ?? []).filter((item, index, history) => index >= history.length - 5 || item.artifactStates?.includes("saved")).map(report => ({ ...report,
+    reportHistory: (task.reportHistory ?? []).filter((item, index, history) => index >= history.length - 5 || item.fullText || item.artifactStates?.includes("saved")).map(report => ({ ...report,
       evidence: report.evidence ?? (report.runId ? task.evidence.filter(item => item.runId === report.runId && !item.superseded) : []) })),
     accepted: task.accepted, reviewToken: reviewToken(task),
     pendingNoteCount: task.workflowVersion === 2 ? Math.max(0, (task.notes ?? []).length - (task.report?.notesDelivered ?? 0)) : 0,
@@ -404,6 +404,9 @@ export async function openWebWorkbench(runtime, port = 4173) {
         json(200, listExistingSkills(runtime));
       } else if (req.method === "GET" && url.pathname === "/api/voice/status") {
         json(200, await voice.status());
+      } else if (req.method === "GET" && /^\/api\/tasks\/[\w-]+\/reports\/[\w-]+(?:\/open)?$/.test(url.pathname)) {
+        const [, , , taskId, , runId] = url.pathname.split("/");
+        serveReportText(res, store, taskId, runId, url.pathname.endsWith("/open"));
       } else if (req.method === "GET" && /^\/api\/tasks\/[^/]+\/artifacts\/\d+(?:\/open)?$/.test(url.pathname)) {
         const [, id, index] = url.pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/(\d+)/);
         await serveArtifact(res, store, store.read().tasks[decodeURIComponent(id)], Number(index), url, url.pathname.endsWith("/open"));

@@ -807,11 +807,19 @@ function artifactLink(task, path, index, report = task.report) {
   link.title="在新标签页打开 "+path;
   return link;
 }
+function appendReportLink(parent, task, report) {
+  if (!report.fullText || !report.runId) return;
+  const link = el("a", "artifact-name", "查看结果全文 ↗");
+  link.href = "/api/tasks/" + encodeURIComponent(task.id) + "/reports/" + encodeURIComponent(report.runId) + "/open";
+  link.target = "_blank"; link.rel = "noopener noreferrer";
+  parent.append(link);
+}
 function reportCard(task) {
   const report = currentReport(task), node = el("article", "report-card"), top = el("div", "report-top");
   top.append(el("h3", "", task.title), statusPill(task));
   const preview = markdown(report.summary || ""); preview.classList.add("report-excerpt");
   node.append(el("p","report-origin",taskOrigin(task)),top, preview);
+  appendReportLink(node, task, report);
   if (report.artifacts?.length) {
     const links=el("ul","report-links");
     report.artifacts.forEach((path,index)=>{ if(typeof path==="string" && path){ const li=el("li"); li.append(artifactLink(task,path,index)); links.append(li); } });
@@ -1591,7 +1599,7 @@ function resultView(task) {
     }); const delivered = section("交付物", artifacts); delivered.classList.add("result-deliverables"); root.append(delivered);
   }
   if (task.deliverables?.length && report && !report.artifacts?.length) root.append(el("p","muted small","本次回报没有列出文件或链接，请对照简报核对交付内容。"));
-  if (report?.summary) { const summary = section("本次结果", markdown(report.summary)); summary.classList.add("result-summary"); root.append(summary); }
+  if (report?.summary) { const summary = section("本次结果", markdown(report.summary)); summary.classList.add("result-summary"); appendReportLink(summary,task,report); root.append(summary); }
   if (report?.limitations?.length) { const limitations = section("未完成或未核实事项", plainList(report.limitations)); limitations.classList.add("report-limitations"); limitations.classList.add("result-limitations"); root.append(limitations); }
   if (report?.next) root.append(section(task.status === "decision" ? "需要你决定" : "下一步", markdown(report.next)));
   if (checks.length) {
@@ -1649,6 +1657,7 @@ function resultView(task) {
     evidence.append(el("h4", "", "历史运行"));
     for (const item of task.reports || task.reportHistory) {
       const previous = disclosure(date(item.at) || "历史报告", markdown(item.summary), markdown(item.next));
+      appendReportLink(previous, task, item);
       if (item.evidence?.length) previous.append(plainList(item.evidence.map(check => (check.passed === false ? "未通过 · " : "通过 · ") + check.command)));
       item.artifacts?.forEach((path,index) => {
         if (item.artifactStates?.[index] === "saved") previous.append(artifactLink(task,path,index,item));

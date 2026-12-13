@@ -219,6 +219,50 @@ test("an edit forks the real Pi context before the selected turn and persists th
   });
 });
 
+test("real Pi compaction shrinks model input without shrinking the web timeline on restart", {timeout:90000}, async()=>{
+  await withRealPi(async({runtime,provider,open,directory})=>{
+    const {a}=focusTasks(runtime.home,directory);
+    await writeFile(join(runtime.agentDir,"settings.json"), JSON.stringify({
+      retry:{enabled:false},compaction:{keepRecentTokens:24,reserveTokens:2048}
+    }));
+    let app=await open();
+    async function send(text,id) {
+      await checkedPost(app,"/api/chat",{text,expectedFocus:a.id,clientMessageId:"compact-test-"+id},202);
+      return waitForState(app,s=>!s.busy && s.messages.some(m=>m.text===text),text.slice(0,12));
+    }
+    await send("早期材料标记-483 "+"旧记录".repeat(100),1);
+    await send("第二次讨论 "+"中间内容".repeat(80),2);
+    const before=await send("近期记录 "+"近期内容".repeat(70),3);
+    assert.equal(before.messages.length,6);
+    await checkedPost(app,"/api/chat/compact",{},202);
+    const compacted=await waitForState(app,s=>!s.busy && s.compaction?.phase!=="running","manual compaction");
+    assert.equal(compacted.compaction.phase,"succeeded",JSON.stringify(compacted.compaction));
+    assert.deepEqual(compacted.messages,before.messages);
+    const calls=provider.transcripts.length;
+    assert.ok(calls>3);
+    assert.ok((await app.close()).frontendStopped);
+    app=await open();
+    const restored=await waitForState(app,s=>s.connection==="online","after compaction");
+    assert.equal(restored.messages.length,before.messages.length);
+    assert.deepEqual(restored.messages,before.messages);
+    assert.equal(restored.more,false);
+    const hits=await checkedPost(app,"/api/search",{query:"早期材料标记",taskId:a.id,project:"",branch:restored.branch},200);
+    assert.equal(hits.messages[0].id,before.messages[0].id);
+    assert.equal(provider.transcripts.length,calls);
+    await send("后续新问题",4);
+    assert.ok(!JSON.stringify(provider.transcripts.at(-1)).includes("早期材料标记"));
+    const edited=await checkedPost(app,"/api/chat/edit",{messageId:before.messages[0].id,text:"只更正最初一句",clientMessageId:"compact-edit-1"},202);
+    const fork=await waitForState(app,s=>!s.busy && s.messages[0]?.id===edited.messageId,"edit before compaction");
+    assert.deepEqual(provider.transcripts.at(-1),[["user","只更正最初一句"]]);
+    const original=fork.messages[0].versions.find(v=>v.id!==edited.versionId);
+    await checkedPost(app,"/api/chat/version",{messageId:edited.messageId,versionId:original.id},200);
+    const back=await waitForState(app,s=>s.messages[0]?.id===before.messages[0].id,"return to compacted session");
+    assert.deepEqual(back.messages.map(m=>m.text).slice(0,6),before.messages.map(m=>m.text));
+    assert.equal(back.messages.at(-2).text,"后续新问题");
+    assert.equal(back.focus,a.id);
+  });
+});
+
 // Keep the execution slot occupied so a wrongly resumed fixture task is observable
 // as queued without starting a detached worker during the failing test.
 test("real Pi pages beyond memory, excludes siblings and forks an archived user turn", { timeout: 90000 }, async () => {

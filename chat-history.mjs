@@ -65,14 +65,27 @@ async function readRange(index, start, end) {
   } finally { await file.close(); }
 }
 
-// A long get_messages response can exceed the RPC frame limit even if
-// individual entries are small. Read the active tail directly in that case.
+// Pi's RPC exposes the model context, which can be only a summary after
+// compaction. Restore the visible branch from the log in that case. Large
+// sessions use the same bounded tail without risking an oversized RPC frame.
 export async function transcript(chat, file, accumulator) {
-  if (!file || (statSync(file, { throwIfNoEntry:false })?.size ?? 0) < 6 * 1024 * 1024)
-    return chat.request("get_messages");
-  const index = await indexBranch(file);
-  indexes.set(accumulator, index);
-  return {messages: await readRange(index, Math.max(0, index.ranges.length - accumulator.limit), index.ranges.length)};
+  const size = file && statSync(file, { throwIfNoEntry:false })?.size;
+  let context;
+  if (!size || size < 6 * 1024 * 1024) {
+    context = await chat.request("get_messages");
+    if (!size || !context.messages?.some(m => m.role === "compactionSummary")) return context;
+  }
+  try {
+    const index = await indexBranch(file);
+    const messages = await readRange(index, Math.max(0, index.ranges.length - accumulator.limit), index.ranges.length);
+    indexes.set(accumulator, index);
+    return {messages};
+  } catch (error) {
+    // Conflicting historical anchors must not disconnect an otherwise
+    // usable Pi process. Keep its confirmed tail and reject ambiguous paging.
+    if (context && error.status === 409) return context;
+    throw error;
+  }
 }
 
 export async function readEarlier(chat, before, { targetOnly = false } = {}) {

@@ -1,3 +1,4 @@
+import { reportContent } from "./artifacts.mjs";
 import { userText } from "./rpc-stream.mjs";
 import { readEarlier } from "./chat-history.mjs";
 import { isTaskHidden } from "./store.mjs";
@@ -23,12 +24,45 @@ function discussionHits(task, tasks, receipts, session, user, hits) {
   return hits.filter(hit => hit.id === user.id).map(hit => ({...hit,origin:true}));
 }
 
-// The extension already has the active branch in memory. Walk backwards
-// from the previous turn, ignoring summaries, tool output and hidden reasoning.
-export function recallDiscussion(branch, receipts, session, tasks, binding, keyword = "") {
+function boundTask(tasks, binding) {
   const task = binding && tasks[binding.id];
   if (!task || !binding.project || task.workspace.project !== binding.project || isTaskHidden(task))
     throw new Error("请先在当前任务中发起讨论，任务变更后请重新选择。");
+  return task;
+}
+
+// Filter tasks before reading stored text. Sort metadata first so that a
+// frequently edited task cannot displace a more recent result elsewhere.
+function reportMatches(store, tasks, query, maximum) {
+  const runs = [];
+  for (const task of tasks) {
+    for (const report of [task.report,...(task.reportHistory ?? [])]) {
+      if (report?.runId) runs.push({task,report});
+    }
+  }
+  const matches = [];
+  for (const {task,report} of runs.sort((a,b)=>b.report.at-a.report.at)) {
+    const excerpt = snippet(reportContent(store,task.id,report),query);
+    if (!excerpt) continue;
+    matches.push({taskId:task.id,runId:report.runId,at:report.at,excerpt,
+      historical:report !== currentReport(task),outcome:report.outcome});
+    if (matches.length === maximum) break;
+  }
+  return matches;
+}
+
+export function recallResults(store, binding, keyword) {
+  const task = boundTask(store.read().tasks,binding);
+  const query = keyword?.trim().toLowerCase();
+  if (!query) throw new Error("请提供要在结果正文中查找的关键词。");
+  const reports = reportMatches(store,[task],query,9);
+  return {taskId:task.id,reports:reports.slice(0,8),more:reports.length>8};
+}
+
+// The extension already has the active branch in memory. Walk backwards
+// from the previous turn, ignoring summaries, tool output and hidden reasoning.
+export function recallDiscussion(branch, receipts, session, tasks, binding, keyword = "") {
+  const task = boundTask(tasks,binding);
   const query = keyword.trim().toLowerCase();
   const messages = [];
   const start = branch.findLastIndex(e => e.type === "message" && e.message.role === "user");
@@ -117,12 +151,15 @@ export async function searchRecords(store, chat, input) {
     const task = tasks[id];
     return task && task.workspace.project === workspace && !isTaskHidden(task) ? task.id : null;
   };
-  for (const task of Object.values(tasks).sort((a,b) => b.updatedAt - a.updatedAt)) {
-    if (isTaskHidden(task)) continue;
+  const visible = Object.values(tasks).filter(task =>
+    !isTaskHidden(task) && (!selected || owners.get(task.workspace.project) === selected));
+  results.reports = reportMatches(store,visible,query,limit).map(hit=>({
+    ...hit,project:owners.get(tasks[hit.taskId].workspace.project)?.name
+  }));
+  for (const task of visible.sort((a,b) => b.updatedAt - a.updatedAt)) {
     const project = owners.get(task.workspace.project);
-    if (selected && selected !== project) continue;
     const report = currentReport(task);
-    const excerpt = [task.title, task.objective, report?.summary, report?.next]
+    const excerpt = [task.title, task.objective, report?.runId ? undefined : report?.summary, report?.next]
       .map(text => snippet(text,query)).find(Boolean);
     if (excerpt) results.tasks.push({taskId:task.id, project:project?.name, excerpt, at:task.updatedAt});
     if (results.tasks.length === limit) break;

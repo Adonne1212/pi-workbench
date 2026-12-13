@@ -47,6 +47,14 @@ test("long report text survives restart and another run without becoming a file 
     f.store.finish(id,run,workerReport(JSON.stringify({outcome:"ready",summary:text})));
     await f.restart();
     const state=await f.state(),task=state.tasks.find(t=>t.id===id);
+    const search=async query=>{
+      const response=await f.post("/api/search",{branch:state.branch,project:"",query});
+      assert.equal(response.status,200);
+      return (await response.json()).reports;
+    };
+    const first=await search("尾部原文");
+    assert.deepEqual(first.map(h=>[h.runId,h.historical]),[[run,false]]);
+    assert.ok(first[0].excerpt.length<200);
     assert.ok(task.report.fullText);
     assert.deepEqual(task.report.artifacts,[]);
     assert.equal(task.status,"ready");
@@ -62,14 +70,22 @@ test("long report text survives restart and another run without becoming a file 
     assert.equal((await fetch(path(id,"unknown"))).status,404);
     f.store.control("resume",id);
     const next=f.store.reserve().run.id;
-    const second="第二次".repeat(2000);
+    const second="第二次".repeat(2000)+"尾部原文";
     f.store.finish(id,next,workerReport(second));
     const latest=(await f.state()).tasks.find(t=>t.id===id);
+    assert.deepEqual((await search("尾部原文")).map(h=>[h.runId,h.historical]),[[next,false],[run,true]]);
+    assert.match(await (await fetch(path(id,run)+"/open")).text(),/历史运行/);
+    assert.deepEqual((await search("第二次")).map(h=>[h.runId,h.historical]),[[next,false]]);
     assert.equal(latest.reportHistory[0].runId,run);
     assert.ok(latest.reportHistory[0].fullText);
     assert.ok(latest.report.limitations.length);
     assert.equal(await (await fetch(path(id,run))).text(),text);
     assert.equal(await (await fetch(path(id,next))).text(),second);
+    f.store.control("resume",id);
+    const short=f.store.reserve().run.id;
+    f.store.finish(id,short,{outcome:"ready",summary:"短结果"});
+    assert.equal((await search("短结果"))[0].runId,short);
+    assert.equal(await (await fetch(path(id,short))).text(),"短结果");
   } finally {await f.close();}
 });
 

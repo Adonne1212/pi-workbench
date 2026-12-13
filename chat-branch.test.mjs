@@ -220,6 +220,33 @@ test("an edit forks the real Pi context before the selected turn and persists th
   });
 });
 
+test("Pi can search past result bodies only in the bound task", {timeout:60000},async()=>{
+  await withRealPi(async({runtime,directory,open,provider})=>{
+    const store=new TaskStore(runtime.home);
+    const complete=(title,marker)=>{
+      const task=store.create({title,objective:"整理",acceptance:["完整"],mode:"read",
+        workspace:{cwd:directory,root:directory,project:directory,branch:null,commit:null}});
+      const run=store.reserve();
+      store.finish(task.id,run.run.id,{outcome:"ready",summary:"前文".repeat(3000)+"校验码"+marker});
+      return task.id;
+    };
+    const id=complete("秋季","秋叶726");
+    complete("春季","春雷917");
+    store.control("focus",id);
+    store.close();
+    const app=await open();
+    provider.replies.push({tool_calls:[{index:0,id:"find_result",type:"function",function:{
+      name:"workbench_discussion",arguments:JSON.stringify({query:"校验码",results:true})}}]});
+    await checkedPost(app,"/api/chat",{text:"查一下成果的校验码",expectedFocus:id},202);
+    const after=await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 2","result search");
+    const result=JSON.parse(provider.lastTool);
+    assert.equal(result.reports.length,1);
+    assert.match(result.reports[0].excerpt,/秋叶726/);
+    assert.doesNotMatch(provider.lastTool,/春雷917/);
+    assert.equal(after.focus,id);
+  });
+});
+
 test("real Pi compaction shrinks model input without shrinking the web timeline on restart", {timeout:90000}, async()=>{
   await withRealPi(async({runtime,provider,open,directory})=>{
     const {a}=focusTasks(runtime.home,directory);

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { visibilityVersion } from './store.mjs';
 import { MessageAccumulator } from "./rpc-stream.mjs";
 import { recallDiscussion, searchRecords } from "./record-search.mjs";
 
@@ -28,6 +29,21 @@ test("Pi recall requires the original task and workspace and returns only past t
   assert.equal(read().messages[0].id,"user:1");
   tasks.a.workspace.project="moved";
   assert.throws(()=>read());
+});
+
+test("report search filters by project, excludes hidden tasks and labels old runs",async()=>{
+  const task={id:"one",title:"书目",workspace:{project:"a"},status:"ready",report:{runId:"r1",at:10,summary:"结果-Alpha"}};
+  const chat={branch:"one",messages:new Map()};
+  const store={projects:{list:()=>["a","b"].map(id=>({id,name:id,roots:[{identity:id}]}))},
+    decisions:{history:()=>[]},read:()=>({tasks:{one:task}})};
+  const hits=async project=>(await searchRecords(store,chat,{query:"alpha",project})).reports;
+  assert.equal((await hits("a"))[0].historical,false);
+  assert.deepEqual(await hits("b"),[]);
+  task.status="queued";
+  assert.equal((await hits(""))[0].historical,true);
+  task.status="ready";
+  task.hiddenAtVersion=visibilityVersion(task);
+  assert.deepEqual(await hits(""),[]);
 });
 
 test("a reply at the window boundary inherits its archived user's project, not the next project's", async () => {

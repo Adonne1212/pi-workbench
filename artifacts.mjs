@@ -69,12 +69,17 @@ function page(res, title, body, markdown = false, status = 200) {
     escape(title) + '</title><link rel="stylesheet" href="/app.css"><body class="artifact-page"><main class="artifact-reader"><h1>' +
     escape(title) + '</h1>' + body + '</main>' + (markdown ? '<script type="module" src="/artifact-reader.js"></script>' : '') + '</body></html>');
 }
+export function reportContent(store, taskId, report) {
+  if (!report.fullText) return report.summary;
+  const row = store.db.prepare("SELECT content FROM report_text WHERE task=? AND run=?").get(taskId,report.runId);
+  return row && Buffer.from(row.content.buffer,row.content.byteOffset,row.content.byteLength).toString("utf8");
+}
+
 export function serveReportText(res, store, taskId, runId, viewing) {
   const task = store.read().tasks[taskId];
-  const report = task && [task.report, ...(task.reportHistory ?? [])].find(item => item?.runId === runId && item.fullText);
-  const row = report && store.db.prepare("SELECT content FROM report_text WHERE task=? AND run=?").get(taskId,runId);
-  if (!row) throw failure(404, "找不到这次运行的结果全文。");
-  const content = Buffer.from(row.content);
+  const report = task && [task.report, ...(task.reportHistory ?? [])].find(item => item?.runId === runId);
+  const content = report && reportContent(store,taskId,report);
+  if (!content) throw failure(404, "找不到这次运行的结果全文。");
   if (!viewing) {
     res.writeHead(200, {"Content-Type":"text/markdown; charset=utf-8",
       "Content-Disposition":'attachment; filename="report-' + runId + '.md"'});
@@ -82,8 +87,10 @@ export function serveReportText(res, store, taskId, runId, viewing) {
     return;
   }
   const download = "/api/tasks/" + encodeURIComponent(taskId) + "/reports/" + encodeURIComponent(runId);
-  page(res, task.title, '<nav><a href="' + download + '">下载全文 Markdown</a></nav><pre id="source">' +
-    escape(content.toString("utf8")) + '</pre>', true);
+  const version = task.report === report && !["queued","running"].includes(task.status) ? "本轮结果" : "历史运行";
+  page(res, task.title, '<p>' + version + ' · ' + escape(new Date(report.at).toLocaleString("zh-CN")) +
+    '</p><nav><a href="' + download + '">下载全文 Markdown</a></nav><pre id="source">' +
+    escape(content) + '</pre>', true);
 }
 
 export async function serveArtifact(res, store, task, index, url, viewing) {

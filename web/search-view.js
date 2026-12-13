@@ -35,7 +35,7 @@ export function createSearchView({ byId, el, button, post, getState, getProject,
     for (const hit of items) {
       const row = el("article", "record-hit");
       const task = getState().tasks.find(t => t.id === hit.taskId);
-      const kind = hit.origin ? "建稿原话 · 全局讨论" : hit.role ? (hit.role === "user" ? "你" : "Pi") : hit.revision ? "决定 v" + hit.revision : labels[task?.status];
+      const kind = hit.runId ? (hit.historical ? "历史运行" : "本轮结果") : hit.origin ? "建稿原话 · 全局讨论" : hit.role ? (hit.role === "user" ? "你" : "Pi") : hit.revision ? "决定 v" + hit.revision : labels[task?.status];
       row.append(el("div", "muted small", [taskId ? null : hit.project || "未分组目录",kind,date.format(hit.at)].filter(Boolean).join(" · ")));
       if (hit.role) row.append(button("record-link", hit.excerpt, async () => {
         if (branch !== getState().branch) { status.textContent = "对话版本已变化，请重新查找。"; return; }
@@ -47,7 +47,14 @@ export function createSearchView({ byId, el, button, post, getState, getProject,
         dialog.close();
         show();
       }));
-      else if (hit.revision) {
+      else if (hit.runId) {
+        const link = el("a","record-link",hit.excerpt + " ↗");
+        link.href = "/api/tasks/" + encodeURIComponent(hit.taskId) + "/reports/" + encodeURIComponent(hit.runId)
+          + "/open#find=" + encodeURIComponent(field.value.trim());
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        row.append(link);
+      } else if (hit.revision) {
         row.append(el("p", "", hit.excerpt), el("p", "muted small", hit.reason));
       } else if (task?.title !== hit.excerpt) row.append(el("p","",hit.excerpt));
       if (task) row.append(button("text-button", task.title + " ↗", () => {
@@ -67,13 +74,14 @@ export function createSearchView({ byId, el, button, post, getState, getProject,
       if (request !== generation) return;
       if (data.branch !== getState().branch) throw Error("对话版本已变化，请重新查找。");
       group("任务", data.tasks, data.branch, request);
+      group("成果正文", data.reports ?? [], data.branch, request);
       group("有效决定", data.decisions, data.branch, request);
       group("当前版本的对话", data.messages, data.branch, request);
       if (taskId) {
         status.textContent = data.messages.length ? "最多显示最近 20 条。点片段查看原文，不切换讨论任务。"
           : query ? "没有匹配的讨论。清空关键词后查找最近记录。" : "当前版本没有能确认属于这项任务的讨论。可按关键词查找早期记录。";
         if (!data.messages.length) results.append(button("text-button", "去全部记录查找", () => openSearch("", true)));
-      } else status.textContent = results.children.length ? "每类最多显示最近 20 条。点对话片段查看原文。" : "没有匹配记录，试试更短的关键词。";
+      } else status.textContent = results.children.length ? "每类最多显示最近 20 条。点成果或对话片段查看原文。" : "没有匹配记录，试试更短的关键词。";
     } catch (error) {
       if (request === generation) status.textContent = error.message;
     }

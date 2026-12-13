@@ -82,6 +82,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       return {...json(200, state), headers:{get: () => stateValidator}};
     }
     if (url === '/api/search') return json(200, {branch:state.branch, tasks:[], decisions:[],
+      reports:body.query==="实测 & 判断" ? [{taskId:task.id,runId:"old",historical:true,excerpt:body.query,at:2}] : [],
       messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',origin:Boolean(body.taskId),taskId:task.id}]});
     if (url.startsWith('/api/chat/history?')) return json(200, {branch:state.branch, more:false,
       messages:[{id:'earlier-message', role:'user', at:0, text:'早期记录'}]});
@@ -202,6 +203,21 @@ test("brief and result recall use only their task, then desk search resets its s
   assert.equal(last().taskId,undefined);
   assert.equal(f.state.focus,f.task.id);
   assert.ok(!f.requests.some(r=>r.url==='/api/tasks/control'||r.url==='/api/chat'));
+});
+
+test("result search links to a specific historical run without changing task or chat",async()=>{
+  const f=fixture(); await f.settle();
+  f.state.branch="abc"; await f.poll();
+  const dialog=f.get("search-dialog"); dialog.showModal=()=>{dialog.open=true;};
+  await f.get("overview-tab").click(); await f.get("search-open").click();
+  const query="实测 & 判断";
+  f.get("record-query").value=query; await f.get("search-form").requestSubmit();
+  const result=f.get("search-results");
+  assert.match(result.textContent,/历史运行/);
+  const link=result.querySelector("a");
+  assert.equal(link.href,"/api/tasks/draft-one/reports/old/open#find="+encodeURIComponent(query));
+  assert.equal(link.target,"_blank");
+  assert.ok(!f.requests.some(r=>r.url==="/api/tasks/control" || r.url==="/api/chat"));
 });
 
 test("search jumps to an archived message without changing the draft or focus", async () => {

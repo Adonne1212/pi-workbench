@@ -316,6 +316,11 @@ export async function openWebWorkbench(runtime, port = 4173) {
   store.clearPromptFocus();
   const voice = new VoiceBridge(runtime);
   const versions = new ChatVersions(store, runtime.home);
+  // data_version sees other connections (Pi and workers), total_changes sees
+  // this connection. A validator is local to this server lifetime.
+  const external = store.db.prepare("PRAGMA data_version");
+  const local = store.db.prepare("SELECT total_changes() AS count");
+  let previous;
   let origin, conversation, child;
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -332,18 +337,33 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "GET" && url.pathname === "/api/projects/decisions") {
         json(200, store.decisions.history(url.searchParams.get("project")));
       } else if (req.method === "GET" && url.pathname === "/api/state") {
-        const { focus, tasks } = store.read();
-        const projects = store.projects.list();
-        const owners = new Map(projects.flatMap(p => p.roots.map(root => [root.identity, p.id])));
-        json(200, { focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision, decisionVersion:p.decisionVersion,
-          directories:p.roots.map(root => root.directory)})),
-          tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
+        const voiceState = await voice.status();
+        const live = {
           directory: process.cwd(),
           model: conversation.model, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
           activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
-          messages: versions.decorate((versions.pending?.visible || Array.from(conversation.messages.values()))
-            .slice().sort((a, b) => a.at - b.at).slice(-100)),
-          voice: await voice.status() });
+          voice: voiceState,
+        };
+        const key = JSON.stringify([external.get().data_version, local.get().count, live]);
+        // MessageAccumulator replaces records even when only a streaming delta
+        // changed. Compare references before sorting, decorating or reading tasks.
+        const records = versions.pending?.visible ?? Array.from(conversation.messages.values());
+        const same = previous?.key === key && records.length === previous.records.length &&
+          records.every((record, i) => record === previous.records[i]);
+        const tag = same ? previous.tag : '"' + randomUUID() + '"';
+        if (same && req.headers["if-none-match"] === tag) {
+          res.writeHead(304, { ETag: tag });
+          return res.end();
+        }
+        const { focus, tasks } = store.read();
+        const projects = store.projects.list();
+        const owners = new Map(projects.flatMap(p => p.roots.map(root => [root.identity, p.id])));
+        res.setHeader("ETag", tag);
+        json(200, { ...live, focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision, decisionVersion:p.decisionVersion,
+          directories:p.roots.map(root => root.directory)})),
+          tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
+          messages: versions.decorate(records.slice().sort((a, b) => a.at - b.at).slice(-100)) });
+        previous = { key, records, tag };
       } else if (req.method === "GET" && /^\/api\/tasks\/[\w-]+\/sources\/[\w-]+\/(excerpt|pdf)$/.test(url.pathname)) {
         const [, , , taskId, , sourceId, kind] = url.pathname.split("/");
         await servePaperSource(res, store, taskId, sourceId, kind === "pdf");

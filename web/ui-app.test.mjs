@@ -67,13 +67,20 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   const requests = [], timers = new Map();
   const skills = Array.from({ length: 4 }, (_, index) => ({ id: "skill" + index, name: "技能" + index, description: "用途" + index, path: "/skills/" + index + "/SKILL.md", hash: "a".repeat(64), available: true }));
   let timerId = 0, failChat = true, stopResolve, stopError = null;
+  let stateValidator = null;
   let failState = false, failVoiceStatus = false, failCancel = false;
   let holdChat = false, releaseChat, holdControl = false, releaseControl, failControl = null;
   const actionReceipts = new Map();
   const json = (status, data) => ({ ok: status < 400, status, json: async () => structuredClone(data) });
   const fetch = async (url, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null; requests.push({ url, body });
-    if (url === '/api/state') return failState ? json(503, {error: '状态暂时不可用'}) : json(200, state);
+    if (url === '/api/state') {
+      if (failState) return json(503, {error: '状态暂时不可用'});
+      if (!stateValidator) return json(200, state);
+      requests.at(-1).validator = options.headers?.['If-None-Match'];
+      if (requests.at(-1).validator === stateValidator) return {status:304, ok:false};
+      return {...json(200, state), headers:{get: () => stateValidator}};
+    }
     if (url === '/api/skills') return json(200, { skills });
     if (url === '/api/voice/status') return failVoiceStatus ? json(503, {error: '语音状态暂时不可用'}) : json(200, state.voice);
     if (url === '/api/chat/version') { const msg=state.messages.find(m => m.id === body.messageId); msg.versionId=body.versionId; return json(200, {ok:true}); }
@@ -107,8 +114,30 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
-  return { document, state, task, skills, requests, storage, settle, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
+  return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
 }
+
+test('unchanged polls skip rendering, schedule another poll and recover after disconnect', async () => {
+  const f = fixture();
+  await f.settle();
+  f.setValidator('"a"');
+  await f.poll();
+  const label = f.get('connection-label');
+  label.textContent = '检查重绘';
+  await f.poll();
+  assert.equal(f.requests.filter(r => r.url === '/api/state').at(-1).validator, '"a"');
+  assert.equal(label.textContent, '检查重绘');
+  f.setValidator('"b"');
+  await f.poll();
+  assert.equal(label.textContent, '已连接');
+  f.setStateFailure(true);
+  await f.poll();
+  assert.equal(label.textContent, '已断开');
+  f.setStateFailure(false);
+  await f.poll();
+  assert.equal(f.requests.filter(r => r.url === '/api/state').at(-1).validator, undefined);
+  assert.equal(label.textContent, '已连接');
+});
 
 const editDraft = async f => {
   await f.get('detail-body').querySelectorAll('button').find(node => node.textContent === '编辑要求').click();

@@ -1671,15 +1671,26 @@ function render() {
   ui["project-dir"].textContent = folder(state.directory); ui["project-dir"].title = state.directory || "";
   layout(); renderSidebar(); renderTimeline(); renderTask(); renderOverview(); renderComposer();
 }
-async function refresh() {
+let stateTag = null;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(() => refresh(true), state.busy || ["starting", "recording"].includes(voice.phase) ? 400 : 1100);
+}
+async function refresh(poll = false) {
   const sequence = ++refreshSequence;
+  // User actions and recovery must reconcile local UI even if the server didn't change.
+  const tag = poll === true && !connectionLost && !voice.cancelUnconfirmed ? stateTag : null;
   try {
-    const response = await fetch("/api/state"); if (!response.ok) throw new Error("offline");
+    const response = await fetch("/api/state", tag ? { headers: { "If-None-Match": tag } } : {});
+    if (sequence !== refreshSequence) return;
+    if (tag && response.status === 304) return schedulePoll();
+    if (!response.ok) throw new Error("offline");
     const next = await response.json(); if (sequence !== refreshSequence) return;
+    stateTag = response.headers?.get("etag") ?? null;
     state = { ...next, tasks: next.tasks || [], messages: next.messages || [] }; focusLoaded = true; syncVoice(next.voice);
     if (connectionLost && noticeKind === "connection") showNotice(); connectionLost = false;
   } catch { if (sequence !== refreshSequence) return; connectionLost = true; state.connection = "offline"; if (ui.notice.hidden || !noticeKind || noticeKind === "connection") showNotice("工作台连接已断开。当前输入已保留，请确认本机服务仍在运行。", "connection", { passive: true }); }
-  render(); clearTimeout(pollTimer); pollTimer = setTimeout(refresh, state.busy || ["starting", "recording"].includes(voice.phase) ? 400 : 1100);
+  render(); schedulePoll();
 }
 async function loadSkills() {
   try { const response = await fetch("/api/skills"); if (!response.ok) throw new Error("已有技能清单暂时无法读取。"); const result = await response.json(); catalog = Array.isArray(result.skills) ? result.skills : []; catalogLoaded = true; catalogError = ""; }

@@ -151,7 +151,7 @@ export class TaskStore {
     this.projects = new Projects(this.db);
     this.decisions = new Decisions(this);
     this.select = this.db.prepare("SELECT body FROM state WHERE id=1");
-    this.save = this.db.prepare("UPDATE state SET body=? WHERE id=1");
+    this.save = this.db.prepare("UPDATE state SET body=:body WHERE id=1 AND body IS NOT :body");
   }
 
   close() { this.db.close(); }
@@ -207,7 +207,7 @@ export class TaskStore {
     try {
       const state = this.read();
       const result = edit(state);
-      this.save.run(JSON.stringify(state));
+      this.save.run({ body: JSON.stringify(state) });
       this.db.exec("COMMIT");
       return result;
     } catch (error) {

@@ -258,7 +258,7 @@ export class TaskStore {
     });
   }
 
-  createDraft(input) {
+  createDraft(input, { expectedFocus } = {}) {
     return this.update(state => {
       const fields = draftFields(input);
       noDuplicate(state, fields);
@@ -270,7 +270,8 @@ export class TaskStore {
       };
       if (input.sources?.length) task.sources = saveSources(this.db, task.id, input.sources);
       state.tasks[task.id] = task;
-      state.focus = task.id;
+      // Persist the draft even if its originating discussion has since changed.
+      if (expectedFocus === undefined || state.focus === expectedFocus) state.focus = task.id;
       return task;
     });
   }
@@ -310,7 +311,6 @@ export class TaskStore {
       task.status = "queued";
       task.activity = "已确认，等待执行";
       task.updatedAt = Date.now();
-      state.focus = task.id;
       return task;
     });
   }
@@ -355,10 +355,11 @@ export class TaskStore {
           if (resumable.has(task.status)) {
             task.status = "queued";
             task.activity = "Queued to resume from the saved workspace.";
-          } else if (!["queued", "running"].includes(task.status)) {
+          } else if (["queued", "running"].includes(task.status)) {
+            return task;
+          } else {
             throw new Error("This task is already complete. Start a follow-up task for new work.");
           }
-          state.focus = task.id;
           break;
         case "pause":
           if (task.status === "running") {

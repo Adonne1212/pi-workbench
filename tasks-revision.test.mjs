@@ -30,6 +30,39 @@ function fixture(t) {
   return { base, directory, store, open, workspace, input, publish };
 }
 
+test("dispatch and resume affect only the chosen task while discussion stays elsewhere or global", t => {
+  const {store,input,open}=fixture(t);
+  const draft=store.createDraft(input());
+  const other=store.createDraft(input({title:"另一个项目"}));
+  const viewer=open();
+  const published=store.publishDraft(draft.id,draft.revision,{source:"web"});
+  assert.equal(viewer.read().focus,other.id);
+  assert.equal(published.status,"queued");
+  store.control("pause",draft.id);
+  assert.equal(viewer.read().focus,other.id);
+  viewer.control("unfocus",other.id);
+  const resumed=store.control("resume",draft.id);
+  assert.equal(resumed.status,"queued");
+  assert.equal(viewer.read().focus,null);
+  assert.deepEqual(viewer.read().tasks[other.id],other);
+  viewer.control("focus",other.id);
+  assert.deepEqual(store.control("resume",draft.id),resumed);
+  assert.equal(viewer.read().focus,other.id);
+});
+
+test("a late draft cannot displace a newer discussion choice", t => {
+  const {store,input,open}=fixture(t), viewer=open();
+  const first=store.createDraft(input(),{expectedFocus:null});
+  assert.equal(store.read().focus,first.id);
+  viewer.control("unfocus",first.id);
+  const late=store.createDraft(input({title:"迟到的草稿"}),{expectedFocus:first.id});
+  assert.equal(store.read().focus,null);
+  assert.equal(viewer.read().tasks[late.id].status,"draft");
+  viewer.control("focus",first.id);
+  store.createDraft(input({title:"来自旧全局轮次"}),{expectedFocus:null});
+  assert.equal(viewer.read().focus,first.id);
+});
+
 test("task visibility persists independently of review and reopens on a changed task", async t => {
   const { store, open, input } = fixture(t);
   const { visibilityVersion, isTaskHidden } = await import("./store.mjs");

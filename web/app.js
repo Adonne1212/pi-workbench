@@ -1258,11 +1258,11 @@ async function saveDraft(record, publish) {
     const newBinding = !task || record.fields.directory !== task.workspace.cwd || record.fields.mode !== task.mode;
     if (record.id === "NEW" || record.dirty || !publish) {
       const payload = draftPayload(record.fields);
-      const response = record.id === "NEW" ? await post("/api/drafts/create", payload) : await post("/api/drafts/update", { id: record.id, expectedRevision: record.revision, patch: payload });
+      const response = record.id === "NEW" ? await post("/api/drafts/create", { ...payload, expectedFocus: state.focus ?? null }) : await post("/api/drafts/update", { id: record.id, expectedRevision: record.revision, patch: payload });
       task = replaceTask(response.task || response); saved = true;
       removeLocal("pi-workbench:draft:" + record.id); draftRecords.delete(record.id);
       record.id = task.id; record.revision = task.revision; record.fields = fieldsFromTask(task, state.directory); record.dirty = false;
-      draftRecords.set(task.id, record); persistDraft(record); newDraft = false; viewTaskId = task.id; state.focus = task.id;
+      draftRecords.set(task.id, record); persistDraft(record); newDraft = false; viewTaskId = task.id;
       // The saved revision owns the binding shown on every exit, including cancellation.
       editingDraftId = null; draftUI = null; detailKey = ""; setView("task", task.id);
     }

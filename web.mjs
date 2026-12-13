@@ -464,7 +464,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
         } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/rebind", "/api/drafts/publish"].includes(url.pathname)) {
           try {
             let task;
-            if (url.pathname.endsWith("/create")) task = store.createDraft(draftInput(body, runtime));
+            if (url.pathname.endsWith("/create")) task = store.createDraft(draftInput(body, runtime), { expectedFocus: body.expectedFocus });
             else {
               if (typeof body.id !== "string") throw new Error("请选择有效的草稿。");
               const previous = store.read().tasks[body.id];

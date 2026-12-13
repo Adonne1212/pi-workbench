@@ -118,7 +118,10 @@ export default function workbench(pi: ExtensionAPI) {
   // Tool calls may change turnFocus. Scope is pinned to the original web request.
   let conversationWorkspace: string | null | symbol | undefined;
   let lookupProject: string | undefined;
-  pi.on("agent_end", () => { turnFocus = undefined; conversationWorkspace = undefined; lookupProject = undefined; });
+  // A named-project lookup can narrow tool defaults without changing the
+  // discussion selection that a later explicit focus action must compare.
+  let expectedFocus: string | null | undefined;
+  pi.on("agent_end", () => { turnFocus = undefined; expectedFocus = undefined; conversationWorkspace = undefined; lookupProject = undefined; });
   pi.on("context", (event, ctx) => {
     if (conversationWorkspace === undefined) return;
     const session = ctx.sessionManager.getSessionFile();
@@ -149,6 +152,7 @@ export default function workbench(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     const state = store.read();
     if (turnFocus === undefined) turnFocus = store.takePromptFocus(event.prompt);
+    expectedFocus = turnFocus;
     const target = focusForTurn(state.focus);
     const { focused, project, active, lookup } = taskRecall(store, state, target).discussion(event.prompt);
     lookupProject = lookup?.id;
@@ -276,12 +280,13 @@ export default function workbench(pi: ExtensionAPI) {
       selectedSkillIds: Type.Optional(Type.Array(Type.String())),
     }),
     async execute(_call, params, _signal, _update, ctx) {
+      const origin = expectedFocus;
       const task = store.createDraft({
         ...params, sources: params.sourceIds?.length ? selectSources(params.sourceIds, ctx.sessionManager.getBranch()) : [],
         mode: params.access, workspace: inspectWorkspace(params.directory, params.access),
         selectedSkills: await resolveSkills(params.selectedSkillIds ?? []),
-      });
-      if (turnFocus !== undefined) turnFocus = task.id;
+      }, { expectedFocus: origin });
+      if (turnFocus !== undefined) turnFocus = expectedFocus = task.id;
       tick();
       return reply(detail(store.read().tasks[task.id]));
     },
@@ -361,7 +366,7 @@ export default function workbench(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "workbench_control", label: "Control a task",
-    description: "Focus, resume, pause, reprioritize, or update a published task. Draft publication and result acceptance are user actions in the web interface, not model tools.",
+    description: "Only focus changes the discussion target. Resume, pause, priority and note leave it unchanged. Draft publication and result acceptance are user actions in the web interface, not model tools.",
     parameters: Type.Object({
       action: Type.Union(actions.map(action => Type.Literal(action))),
       id: Type.Optional(Type.String()),
@@ -369,8 +374,8 @@ export default function workbench(pi: ExtensionAPI) {
       priority: Type.Optional(Type.Integer({ minimum: -10, maximum: 10 })),
     }),
     async execute(_call, params) {
-      const task = store.control(params.action, current(params.id).id, params.action === "priority" ? params.priority : params.note);
-      if (turnFocus !== undefined && ["focus", "resume"].includes(params.action)) turnFocus = task.id;
+      const task = store.control(params.action, current(params.id).id, params.action === "priority" ? params.priority : params.note, { expectedFocus });
+      if (turnFocus !== undefined && params.action === "focus") turnFocus = expectedFocus = task.id;
       tick();
       return reply(detail(store.read().tasks[task.id]));
     },

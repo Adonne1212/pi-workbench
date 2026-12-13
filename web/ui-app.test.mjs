@@ -431,6 +431,22 @@ test('actual voice UI waits for ready, preserves input edited during transcripti
 });
 
 
+test('saving another task brief never borrows the composer even before the next poll',async()=>{
+  const f=fixture();
+  const other={...structuredClone(f.task),id:'second',title:'其他任务'};
+  f.state.tasks.push(other); await f.settle(); await f.poll();
+  const input=f.get('prompt'); input.value='只属于论文任务'; await input.fire('input');
+  await f.get('task-list').querySelectorAll('button').find(n=>n.dataset.taskId===other.id).click();
+  await editDraft(f);
+  await f.get('detail-body').querySelectorAll('button').find(n=>n.textContent==='保存草稿').click();
+  await f.settle(); assert.equal(other.revision,2);
+  await f.get('chat-tab').click();
+  assert.equal(input.value,'只属于论文任务');
+  assert.match(f.get('pane-hint').textContent,/论文任务/);
+  await f.get('composer').fire('submit');
+  assert.equal(f.requests.find(r=>r.url==='/api/chat').body.expectedFocus,f.task.id);
+});
+
 test('explicitly saving a clean draft refreshes its workspace through a revision-checked update', async () => {
   const f = fixture(); await f.settle(); await f.get('task-tab').click(); await editDraft(f);
   const save = () => f.get('detail-body').querySelectorAll('button').find(node => node.textContent === '保存草稿');

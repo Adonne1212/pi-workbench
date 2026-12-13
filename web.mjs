@@ -241,12 +241,20 @@ export class PiConversation {
   }
 }
 
-async function jsonBody(req) {
+// Body limits count bytes, while the editor and store count UTF-16 units.
+// Leave room for JSON escaping without increasing unrelated route limits.
+function bodyLimit(path) {
+  if (path === "/api/drafts/create" || path === "/api/drafts/update") return 768 * 1024;
+  if (path === "/api/chat" || path === "/api/chat/edit") return 160 * 1024;
+  return 64 * 1024;
+}
+
+async function jsonBody(req, limit) {
   if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new HttpError(415, "需要 JSON 请求。");
   const chunks = []; let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 64 * 1024) throw new HttpError(413, "输入过长。");
+    if (length > limit) throw new HttpError(413, "输入过长。");
     chunks.push(chunk);
   }
   try {
@@ -401,7 +409,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
         await serveArtifact(res, store, store.read().tasks[decodeURIComponent(id)], Number(index), url, url.pathname.endsWith("/open"));
       } else if (req.method === "POST") {
         if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
-        const body = await jsonBody(req);
+        const body = await jsonBody(req, bodyLimit(url.pathname));
         if (url.pathname === "/api/search") {
           const current = () => body.branch && body.branch === conversation.branch && !versions.pending;
           if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重新查找。");

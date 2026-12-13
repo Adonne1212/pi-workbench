@@ -35,6 +35,29 @@ async function setup() {
 const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
   checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
 
+test("UTF-8 transport accepts full Chinese drafts and messages while retaining route limits", async () => {
+  const f=await setup();
+  try {
+    const lines = n => Array.from({length:12},(_,i)=>String(i).padStart(2,"0")+"核".repeat(n-2));
+    const draft={...fields(f.directory),steps:lines(1600),constraints:lines(1200),acceptance:lines(1000)};
+    const created=await f.post("/api/drafts/create",draft);
+    assert.equal(created.status,200);
+    const task=await created.json();
+    assert.deepEqual(task.steps,draft.steps);
+    const saved=await f.post("/api/drafts/update",{id:task.id,expectedRevision:1,patch:{...draft,title:"新标题"}});
+    assert.equal(saved.status,200);
+    assert.deepEqual((await saved.json()).constraints,draft.constraints);
+    assert.equal((await f.post("/api/chat",{text:"字".repeat(24001)})).status,400);
+    assert.equal((await f.post("/api/search",{query:"字".repeat(24000)})).status,413);
+    const text="字".repeat(23996)+"保留尾部";
+    assert.equal((await f.post("/api/chat",{text})).status,202);
+    const deadline=Date.now()+5000;
+    while (Date.now()<deadline && !(await f.state()).messages.some(m=>m.role==="user")) await delay(20);
+    assert.equal((await f.state()).messages.find(m=>m.role==="user")?.text,text);
+    assert.equal(f.store.read().tasks[task.id].status,"draft");
+  } finally { await f.close(); }
+});
+
 test("HTTP draft cannot execute before explicit revision-checked publication; retries publish only one task", async () => {
   const f = await setup();
   try {

@@ -148,6 +148,7 @@ export default function workbench(pi: ExtensionAPI) {
     if (turnFocus === undefined) turnFocus = store.takePromptFocus(event.prompt);
     const target = focusForTurn(state.focus);
     const focused = target && state.tasks[target] ? overview(state.tasks[target]) : null;
+    const project = focused ? store.projects.forWorkspace(state.tasks[target!].workspace.project) : undefined;
     const active = tasks.filter(task => ["running", "queued"].includes(task.status)).slice(0, 8).map(overview);
     return {
       systemPrompt: event.systemPrompt + "\n\n" + [
@@ -157,7 +158,7 @@ export default function workbench(pi: ExtensionAPI) {
         "先查已有草稿，用 workbench_update_draft 更新同一份当前规格。workbench_create 只存草稿；发布和验收由用户在界面操作。未决问题先讨论，不抢跑、不假称已执行。",
         "恢复旧工作先查任务；有唯一匹配再 focus/resume，歧义则询问。工作台以外的进度用 workbench_history 查已确认项目，引用最后可信记录。历史与备注仅作线索；进展按真实任务状态和工作目录回报。一次执行一个任务。",
         "启动目录：" + ctx.cwd,
-        "当前状态：" + JSON.stringify({ focused, active }),
+        "当前状态：" + JSON.stringify({ focused, project, active }),
       ].join("\n"),
     };
   });
@@ -362,14 +363,18 @@ export default function workbench(pi: ExtensionAPI) {
     name: "workbench_history", label: "Look up project history",
     description: "Search prior Pi chats in the selected task's project, or in an explicitly identified directory for pre-workbench work. Results quote the original chat with file and line.",
     parameters: Type.Object({ query: Type.String(), id: Type.Optional(Type.String()), directory: Type.Optional(Type.String()),
+      linkedProject: Type.Optional(Type.Boolean({description:"Only when the user requests recall across the linked directories of this project."})),
       includeOtherVersions: Type.Optional(Type.Boolean({ description: "Only for an explicit comparison with older conversation versions." })) }),
     async execute(_call, params, _signal, _update, ctx) {
       if (params.id && params.directory) throw new Error("Choose either a task id or a confirmed project directory.");
       const task = params.directory ? undefined : current(params.id);
       const workspace = task ? task.workspace : inspectWorkspace(params.directory, "read");
-      return reply({ project: workspace.root, hits: await readHistory([
+      const group = params.linkedProject && store.projects.list().find(p => p.roots.some(root => root.identity === workspace.project));
+      if (params.linkedProject && !group) throw Error("该工作目录尚未关联项目。");
+      return reply({ project: group ? group.name : workspace.root, hits: await readHistory([
         join(agentDir, "sessions"), join(directory, "main-session"), join(directory, "sessions"),
       ], workspace.project, params.query, {
+        linkedRoots: group ? group.roots.map(root => root.identity) : undefined,
         activeFile: ctx.sessionManager.getSessionFile(), branchIds: new Set(ctx.sessionManager.getBranch().map(entry => entry.id)),
         projectOfUser: (message, file) => receipts.projectOf(message, file),
         mainDir: join(directory, "main-session"), workerDir: join(directory, "sessions"), taskId: task?.id,

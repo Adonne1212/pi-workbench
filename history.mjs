@@ -5,6 +5,7 @@ import { inspectWorkspace } from "./workspace.mjs";
 import { lfLines, userText } from "./rpc-stream.mjs";
 
 export async function readHistory(root, project, query, options = {}) {
+  const scope = new Set(options.linkedRoots || [project]);
   const needle = query?.trim().toLowerCase();
   if (!needle || needle.length > 160) throw new Error("Use a short phrase to search the selected project's history.");
   const roots = [...new Set((Array.isArray(root) ? root : [root]).map(value => resolve(value)))];
@@ -54,7 +55,7 @@ export async function readHistory(root, project, query, options = {}) {
             try { projects.set(header.cwd, inspectWorkspace(header.cwd, "read").project); }
             catch { projects.set(header.cwd, null); }
           }
-          if (projects.get(header.cwd) !== project) break;
+          if (!scope.has(projects.get(header.cwd))) break;
           matchingFiles++;
           continue;
         }
@@ -68,7 +69,7 @@ export async function readHistory(root, project, query, options = {}) {
             ? options.projectOfUser({ id: "user:" + msg.timestamp, text: userText(msg) }, file)
             : entryProjects.get(entry.parentId);
           entryProjects.set(entry.id, owner);
-          if (owner !== project) continue;
+          if (!scope.has(owner)) continue;
         }
         if (source === "current_conversation" && options.branchIds && !options.branchIds.has(entry.id)) continue;
         const message = entry.type === "message" && entry.message;

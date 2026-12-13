@@ -41,7 +41,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
     const check = "node -e \"import('./predict.mjs').then(m=>{if(m.target(2)!==3)process.exit(1)})\"";
     let id, workerRead = false; const errors = [];
     const historyMarker = "project-owned-marker-912";
-    let historyDirectory, historyHits;
+    let historyDirectory, historyHits, linkedProject = false;
     const repeatCheck = "node check-once.cjs";
     writeFileSync(join(code,"check-once.cjs"), "const fs=require('node:fs'); if(fs.existsSync('.checked')) process.exit(1); fs.writeFileSync('.checked','1');");
     let repeats = 0;
@@ -52,7 +52,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       const previous = request.messages.findLast(m => m.role === "assistant" && m.tool_calls)?.tool_calls[0].function.name;
       if (request.tools?.some(item => item.function.name === "workbench_create")) {
         if (historyDirectory) {
-          if (last.role !== "tool") return tool("workbench_history", {directory:historyDirectory, query:historyMarker});
+          if (last.role !== "tool") return tool("workbench_history", {directory:historyDirectory, query:historyMarker, linkedProject});
           historyHits = JSON.parse(last.content).hits;
           return {content:"检索已结束"};
         }
@@ -136,6 +136,14 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
         assert.equal((await post("/api/chat",{text:"核对登记的项目记录"})).status,202);
         await waitFor(s => !s.busy && Array.isArray(historyHits));
         assert.equal(historyHits.some(hit => hit.excerpt.includes(historyMarker)), target === code);
+      }
+      const group = await post("/api/projects/save", {name:"研究项目",goal:"验证预测目标",directories:[library,code]});
+      assert.equal(group.status,200);
+      for (linkedProject of [false,true]) {
+        historyDirectory = library; historyHits = undefined;
+        assert.equal((await post("/api/chat",{text:linkedProject ? "查询整个项目记录" : "只查询当前目录"})).status,202);
+        await waitFor(s => !s.busy && Array.isArray(historyHits));
+        assert.equal(historyHits.some(hit => hit.excerpt.includes(historyMarker)),linkedProject);
       }
       historyDirectory = undefined;
       await moveDraft(code, "write", originalChecks);

@@ -394,7 +394,7 @@ export class TaskStore {
       }
       if (clientActionId) task.controlReceipts = [...(task.controlReceipts || []), { id: clientActionId, fingerprint, at: Date.now() }];
       if (task.hiddenAtVersion && !isTaskHidden(task)) delete task.hiddenAtVersion;
-      task.updatedAt = Date.now();
+      if (action !== "focus") task.updatedAt = Date.now();
       return task;
     });
   }

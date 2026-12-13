@@ -28,6 +28,7 @@
 | [`store.mjs`](../store.mjs)、[`worker.mjs`](../worker.mjs)、[`worker-process.mjs`](../worker-process.mjs) | SQLite 保存任务版本、证据、审核和执行槽。执行器用任务会话运行原生 Pi。Windows 停止未确认时保留执行槽 |
 | [`record-search.mjs`](../record-search.mjs)、[`web/search-view.js`](../web/search-view.js) | 案头检索可见任务、当前有效决定与当前分支的对话。按用户发言回执归属回复 |
 | [`chat-history.mjs`](../chat-history.mjs) | 按分支定位历史消息，读取分页与长会话末尾，支持早期消息重发 |
+| [`task-recall.mjs`](../task-recall.mjs)、[`web/task-rules.js`](../web/task-rules.js) | Pi 按工作区或具名项目回顾进展，复用案头的待办、审核和队列规则 |
 | [`conversation-context.mjs`](../conversation-context.mjs)、[`chat-receipts.mjs`](../chat-receipts.mjs) | 网页讨论按发言回执选择活动分支的历史轮次，工具调用期间固定范围 |
 | [`workspace.mjs`](../workspace.mjs)、[`history.mjs`](../history.mjs)、[`skills.mjs`](../skills.mjs)、[`voice.mjs`](../voice.mjs) | 项目定位、按项目查历史、技能选择与装载证据、现有语音桥接 |
 

@@ -9,8 +9,9 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { TaskStore } from "./store.mjs";
+import { TaskStore, visibilityVersion } from "./store.mjs";
 import { inspectWorkspace, prepareWorkspace } from "./workspace.mjs";
+import { taskRecall } from "./task-recall.mjs";
 import { readHistory } from "./history.mjs";
 import { workerReport } from "./worker.mjs";
 import { codeCheck, fixtureResponse } from "./test/fixture-provider.mjs";
@@ -44,6 +45,76 @@ const taskInput = (title, cwd, mode = "read") => ({
   title, workspace: inspectWorkspace(cwd, mode), mode,
   objective: "Complete the assigned task in this project.", acceptance: ["Record the evidence."],
   checks: mode === "write" ? ["npm test"] : [],
+});
+
+test("looking up projects is read-only and changing focus does not manufacture progress", t => {
+  const {dir,store} = fixture(t);
+  const roots = ["one","two","unrelated"].map(name => {
+    const cwd = join(dir,name,"docs");
+    mkdirSync(cwd,{recursive:true});
+    return cwd;
+  });
+  const projectId = store.projects.save({name:"研究组",goal:"对齐预测时间",directories:roots.slice(0,2)});
+  const other = store.projects.save({name:"出版组",goal:"其他目标",directories:[roots[2]]});
+  const [a,b,c] = roots.map(cwd => store.createDraft(taskInput("共同标题",cwd)));
+  store.update(s => {
+    s.tasks[a.id].updatedAt=1234;
+    s.tasks[b.id].unresolved=["选哪份数据？"];
+  });
+  store.control("focus",a.id);
+  const snapshot = store.read();
+  assert.equal(snapshot.tasks[a.id].updatedAt,1234);
+  const recall = taskRecall(store,snapshot,a.id);
+  const defaults = recall.find();
+  assert.deepEqual(defaults.tasks.map(t=>t.id),[a.id]);
+  assert.equal(defaults.scope,"workspace");
+  assert.ok(!JSON.stringify(recall.discussion()).includes(roots[2].replaceAll("\\","\\\\")));
+  const foreign = recall.discussion("请查看出版组的进度");
+  assert.deepEqual(foreign, {focused:null,active:[],lookup:{id:other,name:"出版组"}});
+  assert.equal(recall.discussion("对照研究组和出版组").lookup, undefined);
+  assert.equal(recall.discussion("整理研究组的资料").focused.id,a.id);
+  const linked = recall.find({projectId});
+  assert.equal(linked.project.goal,"对齐预测时间");
+  assert.deepEqual(linked.tasks.map(t=>t.id),[b.id,a.id]);
+  assert.equal(linked.tasks[0].attention,"选哪份数据？");
+  assert.equal(recall.find({allProjects:true,query:"共同标题"}).total,3);
+  assert.deepEqual(recall.find({allProjects:true,query:"出版组"}).tasks.map(t=>t.id),[c.id]);
+  assert.equal(recall.find({projectId:other,query:"docs"}).total,1);
+  assert.throws(()=>recall.find({projectId:"unknown"}));
+  assert.throws(()=>recall.find({allProjects:true,projectId}));
+  assert.deepEqual(store.read(),snapshot);
+});
+
+test("recall pages preserve global queue position, review state and hidden boundaries", t => {
+  const {dir,store} = fixture(t);
+  const workspace = {cwd:dir,root:dir,project:dir,branch:null,commit:null};
+  const state = {tasks:{}};
+  for (let i = 0; i < 26; i++) {
+    const id = "task-" + i;
+    state.tasks[id] = {id,title:id,status:"queued",workspace,priority:25-i,updatedAt:i,createdAt:i};
+  }
+  state.tasks["task-0"].report={next:"过期建议",summary:"旧回报"};
+  const held = {...state.tasks["task-1"],status:"blocked",run:{stopUnconfirmed:true}};
+  held.workspace = {...workspace, project:"other"};
+  state.tasks["task-1"] = held;
+  const ready = state.tasks["task-2"];
+  ready.status = "ready";
+  ready.report = {summary:"等待核对",artifacts:[]};
+  const hidden = state.tasks["task-3"];
+  hidden.status = "done";
+  hidden.hiddenAtVersion = visibilityVersion(hidden);
+  const recall = taskRecall(store,state,"task-0");
+  const first = recall.find(), second = recall.find({offset:first.nextOffset});
+  assert.deepEqual(first.counts,{needsAttention:1,active:23,done:0});
+  assert.equal(first.tasks[0].result,"等待核对");
+  assert.equal(first.nextOffset,20);
+  assert.equal(second.nextOffset,null);
+  const ids = new Set([...first.tasks,...second.tasks].map(t=>t.id));
+  assert.equal(ids.size,24);
+  assert.ok(!ids.has(hidden.id) && !ids.has(held.id));
+  assert.equal(recall.discussion().focused.next,undefined);
+  assert.match(recall.discussion().focused.attention,/全局队列第 1 位.*等待停止确认/);
+  assert.equal(recall.find({allProjects:true}).tasks[0].stopUnconfirmed,true);
 });
 
 test("the web and terminal cannot write to the same workbench conversation simultaneously", (t) => {

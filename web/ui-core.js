@@ -1,71 +1,8 @@
 export { createSearchView } from "./search-view.js";
 export { createDecisionView } from "./decision-view.js";
-import { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles } from "./task-rules.js";
-export { compareExecutionOrder, reviewRows, needsReviewReason, missingDeliverableFiles };
-
-const attentionOrder = ["blocked", "interrupted", "decision", "ready", "draft", "paused"];
-export const stopHeld = task => Boolean(task.run?.stopUnconfirmed);
-export const needsAttention = task => stopHeld(task) || attentionOrder.includes(task.status);
-
-const recent = (a,b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id);
-const attentionRank = t => stopHeld(t) ? -1 : attentionOrder.indexOf(t.status);
-export function compareAttention(a,b) {
-  return attentionRank(a)-attentionRank(b) || (b.priority || 0)-(a.priority || 0) || recent(a,b);
-}
-function cue(task, queue, held) {
-  if (stopHeld(task)) return "先核实进程是否已停止，队列暂不派发";
-  if (task.branchBlocked) return "选择继续工作的目录或分支";
-  const report = currentReport(task);
-  switch (task.status) {
-    case "queued": return "全局队列第 " + queue.get(task.id) + " 位" + (held ? " · 等待停止确认" : "");
-    case "running": return task.stopping ? "正在暂停，等待执行器退出" :
-      ({"Starting Pi worker.":"正在启动执行器","Preparing the project workspace.":"正在准备工作目录"})[task.activity] || task.activity || "正在执行";
-    case "decision": return report?.next || "查看需要你决定的问题";
-    case "blocked": return report?.blockReason === "workspace_changed" ? "核对工作目录与登记时的变化" :
-      report?.next || report?.summary || "查看阻塞原因";
-    case "interrupted": return "核对已保存的工作，再决定是否继续";
-    case "ready": {
-      const missing = missingDeliverableFiles(task);
-      if (missing.length) return "核对未留存的交付文件 · " + missing[0];
-      return needsReviewReason(task) ? "核对验收缺项与限制，例外通过需说明理由" : "审核本轮成果和验收证据";
-    }
-    case "draft": return task.unresolved?.[0] || missingDraftFields(fieldsFromTask(task))[0] || "核对简报，决定是否发布";
-    case "paused": return "已暂停，可检查进度后继续";
-    case "done": return report?.summary || "查看已确认的成果";
-    default: return "";
-  }
-}
-
-// Keep the dispatcher order global even when only one project is visible.
-// Attention order is for reading only. It never changes execution priority.
-export function deskPlan(tasks, projects = [], selected = "") {
-  const visible = tasks.filter(t => !t.hidden || stopHeld(t));
-  const needs = visible.filter(needsAttention).sort(compareAttention);
-  const active = visible.filter(t => !stopHeld(t) && ["running","queued"].includes(t.status)).sort(compareExecutionOrder);
-  const done = visible.filter(t => !stopHeld(t) && t.status === "done").sort(recent);
-  const queue = new Map(active.filter(t => t.status === "queued").map((t,i) => [t.id,i+1]));
-  const held = needs.find(stopHeld);
-  const hints = new Map(visible.map(t => [t.id, String(cue(t,queue,held)).replace(/\s+/gu," ").trim().slice(0,180)]));
-  const byId = new Map(projects.map(p => [p.id,p]));
-  const groups = new Map();
-  for (const task of [...needs,...active,...done]) {
-    const project = byId.get(task.projectId);
-    const key = project ? "project:" + project.id : "root:" + (task.workspace?.projectRoot || task.workspace?.cwd || "");
-    if (!groups.has(key)) groups.set(key, {project, lead:task, waiting:0, active:0, done:0});
-    const group = groups.get(key);
-    if (needsAttention(task)) group.waiting++;
-    else if (task.status === "done") group.done++;
-    else { group.active++; group.execution ??= task; }
-  }
-  const matches = t => !selected || t.projectId === selected;
-  return { needs:needs.filter(matches), active:active.filter(matches), done:done.filter(matches),
-    outside:needs.filter(t => !matches(t)).length, held, hints, groups:[...groups.values()] };
-}
+export * from "./task-rules.js";
 
 // Shared, dependency-free browser helpers. Rendering always uses DOM text nodes.
-export function splitLines(value) {
-  return String(value ?? "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-}
 export function combineTranscript(current, transcript) {
   const text = String(transcript ?? "").trim();
   if (!text) return String(current ?? "");
@@ -77,49 +14,6 @@ export function safeExternalUrl(value) {
     const url = new URL(String(value));
     return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
   } catch { return null; }
-}
-export function currentReport(task) {
-  if (!task?.report || ["queued", "running"].includes(task.status)) return null;
-  return task.report;
-}
-export function fieldsFromTask(task, directory = "") {
-  const lines = value => Array.isArray(value) ? value.join("\n") : "";
-  return {
-    title: task?.title ?? "", objective: task?.objective ?? "",
-    directory: task?.workspace?.root || task?.workspace?.cwd || directory,
-    mode: task?.mode === "write" ? "write" : "read",
-    acceptance: lines(task?.acceptance), checks: lines(task?.checks), steps: lines(task?.steps),
-    constraints: lines(task?.constraints), deliverables: lines(task?.deliverables),
-    sourceIds: (task?.sources ?? []).map(source => source.id),
-    unresolved: lines(task?.unresolved), selectedSkills: [...(task?.selectedSkills ?? [])],
-  };
-}
-export function draftPayload(fields) {
-  return {
-    title: String(fields.title ?? "").trim(), objective: String(fields.objective ?? "").trim(),
-    directory: String(fields.directory ?? "").trim(), mode: fields.mode === "write" ? "write" : "read",
-    acceptance: splitLines(fields.acceptance), checks: splitLines(fields.checks), steps: splitLines(fields.steps),
-    constraints: splitLines(fields.constraints), deliverables: splitLines(fields.deliverables),
-    ...(fields.sourceIds ? { sourceIds: [...fields.sourceIds] } : {}),
-    unresolved: splitLines(fields.unresolved), selectedSkills: [...(fields.selectedSkills ?? [])],
-  };
-}
-export function missingDraftFields(fields) {
-  const draft = draftPayload(fields), missing = [];
-  for (const [key, label] of [["title", "任务名称"], ["objective", "目标"], ["directory", "工作目录"]]) {
-    if (!draft[key]) missing.push("补充" + label);
-  }
-  for (const [key, label] of [["deliverables", "交付内容"], ["steps", "执行步骤"], ["acceptance", "验收条件"]]) {
-    if (!draft[key].length) missing.push("补充" + label);
-  }
-  for (const [key, label, limit] of [["acceptance", "验收条件", 1000], ["checks", "检查命令", 1000], ["steps", "执行步骤", 1600], ["constraints", "范围与停止条件", 1200], ["deliverables", "交付内容", 1000], ["unresolved", "待讨论问题", 1000]]) {
-    if (draft[key].length > 12) missing.push(label + "最多 12 项");
-    if (draft[key].some(item => item.length > limit)) missing.push(label + "每项最多 " + limit + " 字符");
-  }
-  if (draft.selectedSkills.length > 3) missing.push("最多选择 3 个已有技能");
-  if (draft.unresolved.length) missing.push("解决尚待讨论的问题");
-  if (draft.mode === "read" && draft.checks.length) missing.push("只读任务不运行命令，请调整检查方式或任务权限");
-  return missing;
 }
 function tableCells(line) {
   let text = line.trim();

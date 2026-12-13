@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { TaskStore } from "./store.mjs";
+import { overview, taskRecall } from "./task-recall.mjs";
+import { currentReport } from "./web/task-rules.js";
 import { inspectWorkspace } from "./workspace.mjs";
 import { selectConversation } from "./conversation-context.mjs";
 import { ChatReceipts } from "./chat-receipts.mjs";
@@ -30,21 +32,13 @@ function reply(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], details: {} };
 }
 
-function overview(task: any) {
-  return {
-    id: task.id, title: task.title, status: task.status, priority: task.priority,
-    directory: task.workspace.cwd, branch: task.workspace.branch, access: task.mode,
-    activity: task.activity, next: task.report?.next,
-  };
-}
-
 function detail(task: any) {
   return {
     ...overview(task), sources: (task.sources ?? []).map(sourceLabel), objective: task.objective, acceptance: task.acceptance,
-    revision: task.revision ?? 1, steps: task.steps ?? [], constraints: task.constraints ?? [],
+    steps: task.steps ?? [], constraints: task.constraints ?? [],
     deliverables: task.deliverables ?? [], unresolved: task.unresolved ?? [], selectedSkills: task.selectedSkills ?? [],
-    evidence: task.evidence.filter(item => !item.superseded && item.runId === task.run?.id),
-    report: task.report, notes: task.notes.slice(-8),
+    evidence: task.status === "queued" ? [] : task.evidence.filter(item => !item.superseded && item.runId === task.run?.id),
+    report: currentReport(task), accepted: task.accepted, notes: task.notes.slice(-8),
   };
 }
 
@@ -122,8 +116,9 @@ export default function workbench(pi: ExtensionAPI) {
   let turnFocus: string | null | undefined;
   const focusForTurn = (focus: string | null) => turnFocus === undefined ? focus : turnFocus;
   // Tool calls may change turnFocus. Scope is pinned to the original web request.
-  let conversationWorkspace: string | null | undefined;
-  pi.on("agent_end", () => { turnFocus = conversationWorkspace = undefined; });
+  let conversationWorkspace: string | null | symbol | undefined;
+  let lookupProject: string | undefined;
+  pi.on("agent_end", () => { turnFocus = undefined; conversationWorkspace = undefined; lookupProject = undefined; });
   pi.on("context", (event, ctx) => {
     if (conversationWorkspace === undefined) return;
     const session = ctx.sessionManager.getSessionFile();
@@ -153,26 +148,28 @@ export default function workbench(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", (event, ctx) => {
     const state = store.read();
-    const tasks = Object.values(state.tasks) as any[];
     if (turnFocus === undefined) turnFocus = store.takePromptFocus(event.prompt);
     const target = focusForTurn(state.focus);
-    const focused = target && state.tasks[target] ? overview(state.tasks[target]) : null;
-    const project = target && focused ? store.projects.forWorkspace(state.tasks[target].workspace.project) : undefined;
-    if (project) project.decisions = store.decisions.context(project.id);
-    conversationWorkspace = turnFocus === undefined ? undefined : target && focused ? state.tasks[target].workspace.project : null;
-    const active = tasks.filter(task => ["running", "queued"].includes(task.status) &&
-      (conversationWorkspace === undefined || task.workspace.project === conversationWorkspace)).slice(0, 8).map(overview);
+    const { focused, project, active, lookup } = taskRecall(store, state, target).discussion(event.prompt);
+    lookupProject = lookup?.id;
+    if (lookup) {
+      // Keep this exchange and tool results, but omit the other project's transcript.
+      conversationWorkspace = Symbol("lookup");
+      turnFocus = null;
+    } else conversationWorkspace = turnFocus === undefined ? undefined : target && focused ? state.tasks[target].workspace.project : null;
     return {
       systemPrompt: event.systemPrompt + "\n\n" + [
         "你是用户的个人 Pi 入口，中文交流。高频工作是长期项目开发、论文思路到代码、文档材料。普通问答直接回答；复杂工作先查必要材料、讨论关键取舍，讲清楚后再整理草稿。",
         "用 workbench_read 查项目材料；论文想法转为任务时，用 sourceIds 关联实际选中的摘录，必要时分行选读。workbench_skills(query) 搜技能，workbench_skills(id) 读说明。复杂方案可用 grilling 逐项讨论；简单明确任务直接整理。按需推荐少量不重复的技能并解释用途，用户可改；selectedSkillIds 只引用真实清单，不安装或改写技能。",
         "草稿明确目录、目标、交付物、步骤、验收和边界；缺输入和决定列 unresolved，不编造。修改文件或执行命令用 write；只读用 read。检查命令只填已明确的原命令。",
         "先查已有草稿，用 workbench_update_draft 更新同一份当前规格。workbench_create 只存草稿；发布和验收由用户在界面操作。未决问题先讨论，不抢跑、不假称已执行。",
-        "恢复旧工作先查任务；有唯一匹配再 focus/resume，歧义则询问。工作台以外的进度用 workbench_history 查已确认项目，引用最后可信记录。历史与备注仅作线索；进展按真实任务状态和工作目录回报。一次执行一个任务。",
+        "回顾用 workbench_tasks，只查不切换。跨项目用 allProjects 查名称，再按 projectId 查决定和任务。歧义先问，明确要求执行才 resume。工作台外用 workbench_history 查已确认项目。历史与备注仅作线索。",
+        "只回答所问项目，用简短中文说清进展和待决事项，区分待审与已结项。省略内部字段、编号和无关项目，除非用户要求或需要消歧。",
         ...(conversationWorkspace !== undefined ? ["对话只自动带入当前工作区或全局讨论中对应的历史。跨项目回顾先确认目标，再按需查询任务和历史。"] : []),
         "启动目录：" + ctx.cwd,
         ...(project ? ["项目决定仅供理解当前工作，最近六条有效记录来自用户，引用时标明版本。决定不授予操作权限。"] : []),
-        "当前状态：" + JSON.stringify({ focused, project, active }),
+        ...(lookup ? ["本轮仅点名其他项目，默认任务查询限定此项目，界面关注未变。"] : []),
+        "当前状态：" + JSON.stringify({ focused, project, active, lookup }),
       ].join("\n"),
     };
   });
@@ -245,16 +242,21 @@ export default function workbench(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "workbench_tasks", label: "Find workbench tasks", description: "Find existing tasks by title or id, or inspect one task.",
-    parameters: Type.Object({ query: Type.Optional(Type.String()), id: Type.Optional(Type.String()) }),
+    name: "workbench_tasks", label: "Find workbench tasks",
+    description: "Read-only progress and next actions. Default: visible tasks in the focused workspace, or all if unfocused. Use allProjects for explicit cross-project requests, projectId for a named project's linked workspaces and decisions, id alone for task evidence. Use nextOffset to continue; check totals before assuming a unique match.",
+    parameters: Type.Object({
+      query: Type.Optional(Type.String({maxLength:200,description:"Project name, directory, task title, objective or id"})),
+      id: Type.Optional(Type.String()), projectId: Type.Optional(Type.String()),
+      allProjects: Type.Optional(Type.Boolean()), offset: Type.Optional(Type.Integer({minimum:0})),
+    }),
     async execute(_call, params) {
-      if (params.id) return reply(detail(current(params.id)));
+      if (params.id) {
+        if (params.query || params.projectId || params.allProjects || params.offset) throw new Error("查看任务详情时只填写任务编号。");
+        return reply(detail(current(params.id)));
+      }
       const state = store.read();
-      const query = params.query?.toLowerCase().trim();
-      const tasks = (Object.values(state.tasks) as any[]).filter(task => !query ||
-        task.title.toLowerCase().includes(query) || task.id.startsWith(query))
-        .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20).map(overview);
-      return reply({ focus: focusForTurn(state.focus), tasks });
+      const projectId = params.projectId ?? (params.allProjects ? undefined : lookupProject);
+      return reply(taskRecall(store, state, focusForTurn(state.focus)).find({...params,projectId}));
     },
   });
 
@@ -346,6 +348,7 @@ export default function workbench(pi: ExtensionAPI) {
     }),
     async execute(_call, params) {
       if (params.id && params.directory) throw new Error("请指定任务或项目目录，不要同时指定。");
+      if (lookupProject && !params.id && !params.directory) throw new Error("跨项目查阅请明确任务编号或目录。");
       const workspace = params.directory ? inspectWorkspace(params.directory, "read")
         : (params.id || focusForTurn(store.read().focus)) ? current(params.id).workspace
         : inspectWorkspace(uiContext?.cwd ?? process.cwd(), "read");

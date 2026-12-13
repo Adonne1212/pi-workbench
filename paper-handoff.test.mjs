@@ -42,7 +42,7 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
     let id, workerRead = false; const errors = [];
     const historyMarker = "project-owned-marker-912";
     let historyDirectory, historyHits, linkedProject = false;
-    let expectedDecision = false;
+    let expectedDecision = false, recallRequest, recallResult;
     const repeatCheck = "node check-once.cjs";
     writeFileSync(join(code,"check-once.cjs"), "const fs=require('node:fs'); if(fs.existsSync('.checked')) process.exit(1); fs.writeFileSync('.checked','1');");
     let repeats = 0;
@@ -52,6 +52,18 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       const last = request.messages.at(-1);
       const previous = request.messages.findLast(m => m.role === "assistant" && m.tool_calls)?.tool_calls[0].function.name;
       if (request.tools?.some(item => item.function.name === "workbench_create")) {
+        if (recallRequest) {
+          if (Object.keys(recallRequest).length === 0) {
+            const payload = JSON.stringify(request.messages);
+            assert.ok(!payload.includes("DECISION_FIXTURE_204"));
+            assert.ok(!payload.includes("Align prediction target"));
+            assert.ok(!payload.includes("进度已查阅"));
+          }
+          if (last.role !== "tool") return tool("workbench_tasks", recallRequest);
+          assert.equal(previous,"workbench_tasks");
+          recallResult = JSON.parse(last.content);
+          return {content:"进度已查阅"};
+        }
         if (historyDirectory) {
           const system = JSON.stringify(request.messages.filter(m => ["system","developer"].includes(m.role)));
           assert.equal(system.includes("DECISION_FIXTURE_204"),expectedDecision);
@@ -158,6 +170,35 @@ test("a real Pi discussion and worker carry a frozen passage across projects and
       assert.equal((await search("align prediction",projectId)).tasks[0].taskId,draft.id);
       const decision = {project:projectId,projectRevision:1,statement:"DECISION_FIXTURE_204",reason:"test",request:"record"};
       const created = await (await post("/api/projects/decisions",decision)).json();
+      const beforeRecall = await waitFor(s => !s.busy);
+      for (const request of [{allProjects:true,query:"研究项目"},{projectId}]) {
+        recallRequest = request;
+        recallResult = undefined;
+        assert.equal((await post("/api/chat",{text:"查看研究项目的已有工作，不要执行。"})).status,202);
+        const after = await waitFor(s => !s.busy && Boolean(recallResult));
+        assert.equal(after.focus,beforeRecall.focus);
+        assert.deepEqual(after.tasks,beforeRecall.tasks);
+        assert.equal(recallResult.tasks[0].projectName,"研究项目");
+        assert.equal(recallResult.tasks[0].id,draft.id);
+        assert.equal(recallResult.tasks[0].status,"draft");
+        if (request.projectId) {
+          assert.equal(recallResult.project.goal,"验证预测目标");
+          assert.equal(recallResult.project.decisions[0].statement,decision.statement);
+        } else assert.equal(recallResult.projects[0].id,projectId);
+      }
+      const unrelated = join(base, "other-project");
+      mkdirSync(unrelated);
+      const saved = await post("/api/projects/save",{name:"文稿编校",goal:"核对插图",directories:[unrelated]});
+      assert.equal(saved.status,200);
+      recallRequest = {};
+      recallResult = undefined;
+      assert.equal((await post("/api/chat",{text:"回顾文稿编校，不切换任务。"})).status,202);
+      const afterForeign = await waitFor(s => !s.busy && Boolean(recallResult));
+      assert.equal(afterForeign.focus,beforeRecall.focus);
+      assert.deepEqual(afterForeign.tasks,beforeRecall.tasks);
+      assert.equal(recallResult.project.goal,"核对插图");
+      assert.equal(recallResult.total,0);
+      recallRequest = undefined;
       for (linkedProject of [false,true]) {
         expectedDecision = !linkedProject;
         if (linkedProject) assert.equal((await post("/api/projects/decisions",{...decision,...created,request:"retire",retired:true})).status,200);

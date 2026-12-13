@@ -5,8 +5,10 @@ import { userText } from "./rpc-stream.mjs";
 export function selectConversation(messages, workspace, projectOf) {
   const latest = messages.findLastIndex(message => message.role === "user");
   let include = false;
-  return messages.filter((message, index) => {
-    if (message.role === "user") {
+  const selected = [];
+  messages.forEach((message, index) => {
+    if (workspace === undefined) include = true;
+    else if (message.role === "user") {
       include = index === latest || projectOf({
         id: "user:" + message.timestamp, text: userText(message),
       }) === workspace;
@@ -14,6 +16,14 @@ export function selectConversation(messages, workspace, projectOf) {
       // A compaction or branch summary has no single workspace owner.
       include = false;
     }
-    return include;
+    if (!include) return;
+    selected.push(withoutOldRecall(message, index < latest));
   });
+  return selected;
+}
+
+// Keep the tool-call pair valid without repeatedly sending archived excerpts.
+function withoutOldRecall(message, prior) {
+  if (!prior || message.role !== "toolResult" || message.toolName !== "workbench_discussion") return message;
+  return {...message, content:[{type:"text", text:"历史片段已省略，需要时请重新查询。"}]};
 }

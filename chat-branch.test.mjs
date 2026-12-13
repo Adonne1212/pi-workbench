@@ -24,7 +24,8 @@ async function captureProvider() {
     let body = "";
     for await (const chunk of req) body += chunk;
     const payload = JSON.parse(body);
-    if (payload.messages.at(-1)?.role === "tool") lastTool = plainText(payload.messages.at(-1));
+    const tool = payload.messages.findLast(message => message.role === "tool");
+    lastTool = tool && plainText(tool);
     systemPrompts.push(payload.messages.filter(m => ["system", "developer"].includes(m.role)).map(plainText).join("\n"));
     transcripts.push(payload.messages.filter(message => ["user", "assistant"].includes(message.role))
       .map(message => [message.role, plainText(message)]));
@@ -249,16 +250,28 @@ test("real Pi compaction shrinks model input without shrinking the web timeline 
     const hits=await checkedPost(app,"/api/search",{query:"早期材料标记",taskId:a.id,project:"",branch:restored.branch},200);
     assert.equal(hits.messages[0].id,before.messages[0].id);
     assert.equal(provider.transcripts.length,calls);
+    const recall = {tool_calls:[{index:0,id:"call_history",type:"function",function:{
+      name:"workbench_discussion",arguments:JSON.stringify({query:"早期材料标记"})}}]};
+    provider.replies.push(recall);
     await send("后续新问题",4);
+    const result = JSON.parse(provider.lastTool);
+    assert.equal(result.taskId,a.id);
+    assert.deepEqual(result.messages.map(m=>m.id),[before.messages[0].id]);
+    assert.match(result.messages[0].excerpt,/早期材料标记-483/);
     assert.ok(!JSON.stringify(provider.transcripts.at(-1)).includes("早期材料标记"));
+    await send("普通后续问题",5);
+    assert.doesNotMatch(provider.lastTool,/早期材料标记/);
+    assert.match(provider.lastTool,/历史片段已省略/);
+    provider.replies.push(recall);
     const edited=await checkedPost(app,"/api/chat/edit",{messageId:before.messages[0].id,text:"只更正最初一句",clientMessageId:"compact-edit-1"},202);
     const fork=await waitForState(app,s=>!s.busy && s.messages[0]?.id===edited.messageId,"edit before compaction");
-    assert.deepEqual(provider.transcripts.at(-1),[["user","只更正最初一句"]]);
+    assert.deepEqual(JSON.parse(provider.lastTool).messages,[]);
+    assert.deepEqual(provider.transcripts.at(-2),[["user","只更正最初一句"]]);
     const original=fork.messages[0].versions.find(v=>v.id!==edited.versionId);
     await checkedPost(app,"/api/chat/version",{messageId:edited.messageId,versionId:original.id},200);
     const back=await waitForState(app,s=>s.messages[0]?.id===before.messages[0].id,"return to compacted session");
     assert.deepEqual(back.messages.map(m=>m.text).slice(0,6),before.messages.map(m=>m.text));
-    assert.equal(back.messages.at(-2).text,"后续新问题");
+    assert.equal(back.messages.at(-2).text,"普通后续问题");
     assert.equal(back.focus,a.id);
   });
 });

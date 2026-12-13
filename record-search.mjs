@@ -1,3 +1,4 @@
+import { userText } from "./rpc-stream.mjs";
 import { readEarlier } from "./chat-history.mjs";
 import { isTaskHidden } from "./store.mjs";
 import { currentReport } from "./web/task-rules.js";
@@ -9,6 +10,40 @@ function snippet(text, query) {
   if (at < 0) return;
   const start = Math.max(0, at - 52), end = at + query.length + 90;
   return (start ? "…" : "") + text.slice(start, end).replace(/\s+/gu, " ") + (end < text.length ? "…" : "");
+}
+
+// The extension already has the active branch in memory. Walk backwards
+// from the previous turn, ignoring summaries, tool output and hidden reasoning.
+export function recallDiscussion(branch, receipts, session, tasks, binding, keyword = "") {
+  const task = binding && tasks[binding.id];
+  if (!task || !binding.project || task.workspace.project !== binding.project || isTaskHidden(task))
+    throw new Error("请先在当前任务中发起讨论，任务变更后请重新选择。");
+  const query = keyword.trim().toLowerCase();
+  const messages = [];
+  const start = branch.findLastIndex(e => e.type === "message" && e.message.role === "user");
+  let hits = [];
+  const max = 8;
+  for (let i = start - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry.type !== "message") continue;
+    const m = entry.message;
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    const text = userText(m);
+    const id = m.role + ":" + m.timestamp;
+    const excerpt = snippet(text, query);
+    if (excerpt && Number.isFinite(m.timestamp) && m.stopReason !== "error" && m.stopReason !== "aborted") {
+      if (hits.length > max) hits.shift();
+      hits.push({id, role:m.role, at:m.timestamp, excerpt});
+    }
+    if (m.role !== "user") continue;
+    if (hits.length && Number.isFinite(m.timestamp) &&
+        receipts.discussionOf({id,text},session,tasks).taskId === task.id) {
+      messages.push(...hits.reverse());
+      if (messages.length > max) break;
+    }
+    hits = [];
+  }
+  return {taskId:task.id, messages:messages.slice(0,max), more:messages.length > max};
 }
 
 // Walk the selected branch newest first. A page may split a user/assistant

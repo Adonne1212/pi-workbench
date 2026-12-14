@@ -85,6 +85,43 @@ test("looking up projects is read-only and changing focus does not manufacture p
   assert.deepEqual(store.read(),snapshot);
 });
 
+test("desk sections page independently and keep dispatch order separate from review order", t=>{
+  const {dir,store}=fixture(t);
+  const workspace={cwd:dir,root:dir,project:dir};
+  const state={tasks:{},dispatch:{paused:true,version:1}};
+  function add(id,status,priority=0,fields={}) {
+    state.tasks[id]={id,title:id,status,workspace,priority,createdAt:1,updatedAt:1,...fields};
+  }
+  for(let i=0;i<23;i++) add("review-"+i,"ready",0,{report:{summary:"独立成果正文",artifacts:[]}});
+  add("finished","done",0,{report:{summary:"历史成果正文",reviewStatus:"accepted"}});
+  add("working","running",-1);
+  add("local","queued",1,{run:{id:"previous-run"},activity:"上轮进度"});
+  add("other","queued",3,{workspace:{cwd:"different",project:"different"}});
+  const recall=taskRecall(store,state,"local");
+  assert.ok(recall.find().tasks.every(task=>task.status==="ready"));
+  const local=recall.find({section:"queue"});
+  assert.deepEqual(local.tasks.map(t=>[t.id,t.globalPosition]),[["working",undefined],["local",2]]);
+  assert.equal(local.nextOffset,null);
+  assert.equal(local.total,2);
+  assert.deepEqual(local.execution,{running:1,queued:1,globalDispatch:"已暂停",waitingFor:"全局派发已暂停"});
+  assert.doesNotMatch(JSON.stringify(local),/different|独立成果正文|previous-run|上轮进度/);
+  assert.doesNotMatch(JSON.stringify(recall.discussion()),/previous-run|上轮进度/);
+  const all=recall.find({section:"queue",allProjects:true});
+  assert.deepEqual(all.tasks.map(t=>t.id),["working","other","local"]);
+  assert.equal(all.execution.queued,2);
+  const attention=recall.find({section:"attention"});
+  assert.equal(attention.total,23);
+  assert.equal(attention.nextOffset,20);
+  assert.equal(recall.find({section:"attention",offset:20}).tasks.length,3);
+  assert.doesNotMatch(JSON.stringify(attention),/独立成果正文/);
+  const done=recall.find({section:"done"});
+  assert.equal(done.tasks[0].review,"已通过人工审核");
+  assert.doesNotMatch(JSON.stringify(done),/历史成果正文/);
+  assert.throws(()=>recall.find({section:"unknown"}));
+  state.dispatch.paused=false;
+  assert.equal(taskRecall(store,state,"local","unavailable").find({section:"queue"}).execution.waitingFor,"等待模型服务恢复");
+});
+
 test("recall pages preserve global queue position, review state and hidden boundaries", t => {
   const {dir,store} = fixture(t);
   const workspace = {cwd:dir,root:dir,project:dir,branch:null,commit:null};

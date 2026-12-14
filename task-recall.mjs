@@ -11,7 +11,7 @@ export function overview(task) {
     id:task.id, title:task.title, status:task.status, priority:task.priority,
     directory:task.workspace.cwd, branch:task.workspace.branch, access:task.mode,
     updatedAt:task.updatedAt, revision:task.revision ?? 1,
-    activity:preview(task.activity), next:preview(report?.next),
+    activity:task.status === "queued" ? undefined : preview(task.activity), next:preview(report?.next),
     stopUnconfirmed:stopHeld(task) || undefined, hidden:isTaskHidden(task) || undefined,
     review:report ? reportReviewLabel(task) : undefined, acceptedAt:task.accepted?.at,
   };
@@ -19,26 +19,34 @@ export function overview(task) {
 
 // The workbench has one queue. Compute its ordering before narrowing which
 // tasks to disclose. A project's member directories do not imply dependencies.
-export function taskRecall(store, state, focus) {
+export function taskRecall(store, state, focus, modelHealth) {
   const projects = store.projects.list();
   const owners = new Map(projects.flatMap(p => p.roots.map(root => [root.identity, p])));
   const tasks = Object.values(state.tasks).map(t => ({
     ...t, workspace:{...t.workspace,projectRoot:t.workspace.root}, projectId:owners.get(t.workspace.project)?.id, hidden:isTaskHidden(t),
     stopping:t.status === "running" && Boolean(t.run?.stopRequested), branchBlocked:isBranchBlock(t),
   }));
-  const plan = deskPlan(tasks, projects, "", state);
+  const plan = deskPlan(tasks, projects, "", {dispatch:state.dispatch, modelHealth});
   const target = focus && Object.hasOwn(state.tasks,focus) ? state.tasks[focus] : null;
   const workspace = target?.workspace.project;
   function projectContext(project) {
     if (!project) return;
     return { id:project.id, name:project.name, goal:project.goal, decisions:store.decisions.context(project.id) };
   }
+  // Section queries carry the desk's next step, not full project decisions or report previews.
+  function deskFields(task, compact=false) {
+    return { projectId:task.projectId, projectName:owners.get(task.workspace.project)?.name,
+      globalPosition:plan.queue.get(task.id), attention:compact && task.status === "done" ? undefined : plan.hints.get(task.id) };
+  }
+  function sectionRow(task) {
+    return { id:task.id, title:task.title, status:task.status, directory:task.workspace.cwd,
+      updatedAt:task.updatedAt, review:currentReport(task) ? reportReviewLabel(task) : undefined, ...deskFields(task,true) };
+  }
   function brief(task) {
     const report = currentReport(task);
     const review = task.status === "ready" || task.status === "decision";
-    return { ...overview(task), projectId:task.projectId, projectName:owners.get(task.workspace.project)?.name,
-      attention:plan.hints.get(task.id), result:review ? preview(report?.summary) : undefined,
-      reportedAt:report?.at, runId:task.run?.id };
+    return { ...overview(task), ...deskFields(task), result:review ? preview(report?.summary) : undefined,
+      reportedAt:report?.at, runId:task.status === "queued" ? undefined : task.run?.id };
   }
   function discussion(prompt = "") {
     // An unambiguous project mention is a lookup hint only. Don't inject
@@ -63,7 +71,8 @@ export function taskRecall(store, state, focus) {
       active:plan.active.filter(t => t.workspace.project === workspace && t.id !== focus).slice(0,8).map(brief),
     };
   }
-  function find({query, projectId, allProjects=false, offset=0} = {}) {
+  function find({query, projectId, allProjects=false, offset=0, section} = {}) {
+    if (section !== undefined && !["attention","queue","done"].includes(section)) throw Error("无效的案头分区。");
     if (projectId && allProjects) throw Error("请选择一个项目或全部项目。");
     if (!Number.isSafeInteger(offset) || offset < 0) throw Error("无效的任务列表位置。");
     const project = projects.find(p => p.id === projectId);
@@ -74,17 +83,25 @@ export function taskRecall(store, state, focus) {
     const matching = t => inScope(t) && (!needle || [t.title,t.id,t.workspace.cwd,t.workspace.root,
       owners.get(t.workspace.project)?.name,t.objective].some(matches));
     const needs = plan.needs.filter(matching), active = plan.active.filter(matching), done = plan.done.filter(matching);
-    const visible = [...needs,...active,...done];
-    const candidates = project ? [] : projects.filter(p => (allProjects || !workspace || p === owners.get(workspace)) &&
+    const visible = section === "queue" ? active : section === "attention" ? needs :
+      section === "done" ? done : [...needs,...active,...done];
+    const queued = active.filter(t => t.status === "queued");
+    const candidates = project || section ? [] : projects.filter(p => (allProjects || !workspace || p === owners.get(workspace)) &&
       (!needle || matches(p.name) || matches(p.id)));
     const page = rows => rows.slice(offset,offset + pageSize);
     return {
       focus, scope:project ? "project" : allProjects || !workspace ? "all" : "workspace",
-      project:projectContext(project), projects:page(candidates).map(({id,name}) => ({id,name})),
-      total:visible.length, projectCount:candidates.length,
+      ...(section ? {section, project:project && {id:project.id,name:project.name}} : {
+        project:projectContext(project), projects:page(candidates).map(({id,name}) => ({id,name})),
+        projectCount:candidates.length,
+      }),
+      total:visible.length,
+      execution:{running:active.length-queued.length, queued:queued.length,
+        globalDispatch:state.dispatch?.paused ? "已暂停" : "已开启",
+        waitingFor:plan.waitReason || undefined},
       counts:{needsAttention:needs.length,active:active.length,done:done.length},
       nextOffset:offset + pageSize < Math.max(visible.length,candidates.length) ? offset + pageSize : null,
-      tasks:page(visible).map(brief),
+      tasks:page(visible).map(section ? sectionRow : brief),
     };
   }
   return { discussion, find };

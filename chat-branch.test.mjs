@@ -469,6 +469,37 @@ function providerFocus(systemPrompt) {
   return JSON.parse(status[1]).focused?.id ?? null;
 }
 
+test("real Pi can read global dispatch order and scoped queue positions without switching projects",{timeout:45000},async()=>{
+  await withRealPi(async({runtime,directory,open,provider})=>{
+    const other=join(directory,"other"); await mkdir(other);
+    const {a,b}=focusTasks(runtime.home,directory,other);
+    const store=new TaskStore(runtime.home);
+    store.setDispatchPaused(true,0);
+    store.control("resume",b.id);
+    const local=store.create({title:"本地核对",objective:"核对当前材料",acceptance:["摘要"],mode:"read",
+      workspace:{cwd:directory,root:directory,project:directory}});
+    store.control("priority",b.id,5);
+    store.control("focus",a.id);
+    store.close();
+    const app=await open();
+    for(const allProjects of [false,true]){
+      provider.replies.push({tool_calls:[{index:0,id:"queue_"+allProjects,type:"function",function:{
+        name:"workbench_tasks",arguments:JSON.stringify({section:"queue",allProjects})}}]});
+      await checkedPost(app,"/api/chat",{text:allProjects?"全部项目按什么顺序执行？":"当前目录哪些在排队？",expectedFocus:a.id},202);
+      const state=await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text===(allProjects?"回执 4":"回执 2"),"queue lookup");
+      const response=JSON.parse(provider.lastTool);
+      assert.equal(state.focus,a.id);
+      assert.equal(response.execution.globalDispatch,"已暂停");
+      assert.equal(response.execution.running,1);
+      assert.equal(response.execution.queued,allProjects?2:1);
+      assert.equal(response.tasks.at(-1).id,local.id);
+      assert.equal(response.tasks.at(-1).globalPosition,2);
+      assert.equal(response.tasks.some(t=>t.id===b.id),allProjects);
+      assert.equal(state.dispatch.paused,true);
+    }
+  });
+});
+
 test("resuming another project does not redirect subsequent Pi tools or the browser", {timeout:60000}, async () => {
   await withRealPi(async ({runtime,directory,open,provider})=>{
     const other=join(directory,"other"); await mkdir(other);

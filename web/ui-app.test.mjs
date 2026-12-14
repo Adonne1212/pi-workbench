@@ -345,6 +345,57 @@ const inlineForm = f => f.get('timeline').querySelector('.message-edit-form');
 const inlineAction = (f, label) => inlineForm(f)?.querySelectorAll('button').find(node => node.textContent === label);
 const messageDrafts = f => JSON.parse(f.storage.get('pi-workbench:message-edits:v1') || '{"drafts":[]}');
 
+test("timeline tracks the reviewed run without announcing metadata as a new reply", async()=>{
+  const f=fixture();
+  f.task.status="ready";
+  f.task.report={at:2,runId:"one",summary:"第一稿",reviewStatus:"pending"};
+  await f.settle(); await f.poll();
+  const timeline=f.get("timeline"), card=()=>timeline.querySelector(".report-card");
+  const more=f.get("new-messages"), chat=f.get("conversation");
+  assert.match(card().textContent,/待审核/);
+  chat.scrollTop=50;
+  f.task.report.reviewStatus="changes_requested"; f.task.updatedAt++;
+  await f.poll();
+  assert.match(card().textContent,/已要求修改/);
+  f.task.title="书目核对"; await f.poll();
+  assert.match(card().textContent,/书目核对/);
+  assert.equal(more.hidden,true);
+  assert.equal(chat.scrollTop,50);
+  f.task.report={at:3,runId:"two",summary:"第二稿",reviewStatus:"pending"};
+  await f.poll();
+  assert.match(card().textContent,/第二稿/);
+  assert.doesNotMatch(card().textContent,/已要求修改/);
+  assert.equal(more.hidden,false);
+  await more.click(); chat.scrollTop=50;
+  f.task.status="done"; f.task.report.reviewStatus="accepted";
+  await f.poll(); assert.equal(more.hidden,true);
+  f.state.messages.push({id:"actual",role:"assistant",at:4,text:"已收到"});
+  await f.poll(); assert.equal(more.hidden,false);
+  await more.click(); chat.scrollTop=50;
+  f.state.messages.at(-1).text+="回复";
+  await f.poll(); assert.equal(more.hidden,false);
+});
+
+test("hidden results do not occupy the twelve visible cards or erase the original discussion",async()=>{
+  const f=fixture();
+  f.state.tasks=Array.from({length:13},(_,i)=>({...f.task,id:"book-"+i,title:"书目"+i,status:"done",
+    report:{at:i+3,runId:"run-"+i,summary:"结果第"+i+"版"}}));
+  f.state.focus=null;
+  await f.settle(); await f.poll();
+  const timeline=f.get("timeline"), more=f.get("new-messages");
+  assert.equal(timeline.querySelectorAll(".report-card").length,12);
+  assert.doesNotMatch(timeline.textContent,/结果第0版/);
+  f.get("conversation").scrollTop=50;
+  f.state.tasks[12].hidden=true; await f.poll();
+  assert.doesNotMatch(timeline.textContent,/结果第12版/);
+  assert.match(timeline.textContent,/结果第0版/);
+  assert.match(timeline.textContent,/一条写错的要求/);
+  assert.equal(more.hidden,true);
+  f.state.tasks[12].hidden=false; await f.poll();
+  assert.match(timeline.textContent,/结果第12版/);
+  assert.equal(more.hidden,true);
+});
+
 test('same-title report identifies its origin and global discussion preserves both composers', async () => {
   const f=fixture(); f.task.projectId='a'; f.task.status='running';
   f.state.projects=[{id:'a',name:'松针研究'},{id:'b',name:'云杉研究'}];

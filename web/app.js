@@ -27,7 +27,7 @@ let state = { focus: null, tasks: [], messages: [], connection: "starting", busy
 let view = "chat", viewTaskId = null, filter = "all", sidebarOpen = false, newDraft = false;
 let sidebarReturnFocus = null;
 let sending = false, correction = null, composerBackup = null, composerRevision = 0, pendingSubmission = null;
-let noticeKind = "", connectionLost = false, sidebarKey = "", timelineKey = "", timelineDataKey = "", detailKey = "", overviewKey = "", pollTimer;
+let noticeKind = "", connectionLost = false, sidebarKey = "", timelineKey = "", timelineActivity = null, detailKey = "", overviewKey = "", pollTimer;
 let noticeText = "", noticeReturnFocus = null, dismissedNotice = "";
 let voiceHelpOpen = false, voiceChecking = false, voiceCheckMessage = "";
 let actionForm = null, draftUI = null, draftSaving = false, catalog = [], catalogLoaded = false, catalogError = "";
@@ -342,7 +342,7 @@ function withVisibilityControl(task, row, source) {
   });
   toggle.dataset.visibilityTask=task.id;
   toggle.setAttribute("aria-label",label+"任务「"+task.title+"」");
-  toggle.title=task.hidden ? "恢复到工作目录和案头" : "从工作目录和案头隐藏，可在「已隐藏」恢复";
+  toggle.title=task.hidden ? "恢复到工作目录、案头和对话成果卡" : "隐藏任务和成果卡，保留对话原文，可在「已隐藏」恢复";
   wrap.append(row,toggle); return wrap;
 }
 
@@ -945,18 +945,26 @@ async function loadEarlier(untilId, current = () => true) {
 }
 function renderTimeline() {
   ui.earlier.hidden = !state.more || !state.messages.length;
-  const reports = state.tasks.filter(t => currentReport(t)?.summary).sort((a, b) => b.report.at - a.report.at).slice(0, 12);
-  const reportKey = t => [t.id, t.title, taskOrigin(t), t.status, t.report.at, t.report.runId, t.report.summary, t.report.artifacts, t.run?.stopUnconfirmed, t.stopping];
-  const dataKey = JSON.stringify([state.messages, reports.map(reportKey)]);
+  const results = state.tasks.filter(t => currentReport(t)?.summary);
+  const reports = results.filter(t => !t.hidden || stopHeld(t)).sort((a,b) => b.report.at - a.report.at).slice(0,12);
+  const reportKey = t => [t.id, t.title, taskOrigin(t), t.status, t.report.at, t.report.runId,
+    t.report.summary, t.report.artifacts, t.report.fullText, t.report.reviewStatus, t.branchBlocked, stopHeld(t), t.stopping];
   const last = state.messages.at(-1);
+  // A card can change labels or reappear after hiding without any new delivery.
+  // Remember versions outside the visible twelve so backfilling a slot stays quiet.
+  const versions = new Map(results.map(t => [t.id, t.report.runId ?? t.report.at]));
+  const tail = last && JSON.stringify([last.id,last.text,last.error]);
+  const firstPaint = !timelineActivity;
+  const incoming = !firstPaint && ((last && tail !== timelineActivity.tail && state.branch === timelineActivity.branch) ||
+    reports.some(t => versions.get(t.id) !== timelineActivity.versions.get(t.id)));
+  timelineActivity = {versions, tail, branch:state.branch};
   const retrySource = last?.role === "assistant" && last.error && !editingMessageId &&
     !state.busy && !state.deliveryUnknown && state.connection === "online"
     ? state.messages.findLast(message => message.role === "user") : null;
-  const key = JSON.stringify([dataKey, editingMessageId, [...messageEdits.keys()], retrySource?.id,
+  const key = JSON.stringify([state.messages, reports.map(reportKey), editingMessageId, [...messageEdits.keys()], retrySource?.id,
     [...discussionLabels]]);
   if (key === timelineKey && !versionAnchor) return;
-  const firstPaint = !timelineDataKey, incoming = !firstPaint && dataKey !== timelineDataKey;
-  timelineDataKey = dataKey; timelineKey = key;
+  timelineKey = key;
   const distance = ui.conversation.scrollHeight - ui.conversation.scrollTop - ui.conversation.clientHeight;
   const selection = document.getSelection?.();
   const readingSelection = selection && !selection.isCollapsed && selection.containsNode(ui.timeline, true);

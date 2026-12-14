@@ -3,7 +3,7 @@ import { reportContent } from "./artifacts.mjs";
 import { userText } from "./rpc-stream.mjs";
 import { readEarlier } from "./chat-history.mjs";
 import { isTaskHidden } from "./store.mjs";
-import { currentReport } from "./web/task-rules.js";
+import { currentReport, reportReviewLabel } from "./web/task-rules.js";
 
 const limit = 20;
 function snippet(text, query) {
@@ -57,7 +57,7 @@ function reportMatches(store, tasks, query, maximum, offset, {cursor,runId}={}) 
     const passages = reportPassages(reportContent(store,task.id,report),query,offset);
     if (!passages) continue;
     matches.push({taskId:task.id,runId:report.runId,at:report.at,runsAgo,...passages,
-      historical:report !== currentReport(task),outcome:report.outcome});
+      historical:report !== currentReport(task),review:reportReviewLabel(task,report)});
     if (matches.length === maximum) break;
   }
   return matches;

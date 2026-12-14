@@ -1,4 +1,4 @@
-import { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, changesRequested, reportReviewLabel, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -174,7 +174,8 @@ function migrateLegacyMessageEdits() {
   saveComposer();
 }
 migrateLegacyMessageEdits();
-function statusPill(task) { const hold = Boolean(task.run?.stopUnconfirmed); const node = el("span", "status-pill", hold ? "停止待确认" : task.branchBlocked ? "待选择续做位置" : task.stopping ? "暂停中" : labels[task.status] || task.status); node.dataset.status = hold ? "blocked" : task.status; return node; }
+function taskLabel(task) { return changesRequested(task) ? "已要求修改" : labels[task.status] || task.status; }
+function statusPill(task) { const hold = Boolean(task.run?.stopUnconfirmed); const node = el("span", "status-pill", hold ? "停止待确认" : task.branchBlocked ? "待选择续做位置" : task.stopping ? "暂停中" : taskLabel(task)); node.dataset.status = hold ? "blocked" : task.status; return node; }
 function focusedTask() { return state.tasks.find(task => task.id === (viewTaskId || state.focus)); }
 function folder(path) { return String(path ?? "").split(/[\\/]/).filter(Boolean).at(-1) || ""; }
 function date(value) { return Number.isFinite(value) ? formatTime.format(value) : ""; }
@@ -233,6 +234,7 @@ function layout() {
     ? (focus ? taskOrigin(focus) + " · " + focus.title : "全局对话 · 讨论清楚后再发布任务")
     : task?.run?.stopUnconfirmed ? "停止尚未确认 · 请先核实进程状态"
     : (newDraft || task?.status === "draft") ? "尚未发布 · 确认简报后再执行"
+    : changesRequested(task) ? "已要求修改 · 继续执行后再审核"
     : task?.status === "ready" ? "待你审核 · 先检查交付物与未完成事项" : "任务结果、交付物与执行证据";
   ui["pane-hint"].title = ui["pane-hint"].textContent;
   byId("global-discussion").hidden = view !== "chat" || !focus;
@@ -370,7 +372,7 @@ function renderSidebar() {
   ui["filter-hidden"].setAttribute("aria-pressed",String(filter==="hidden"));
   ui["filter-all"].setAttribute("aria-pressed", String(filter === "all")); ui["filter-attention"].setAttribute("aria-pressed", String(filter === "attention"));
   const rank = task => task.run?.stopUnconfirmed ? 1 : ["running", "queued"].includes(task.status) ? 0 : needsAttention(task) ? 1 : task.status === "done" ? 2 : 3;
-  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, owners.get(t.projectId), projectName(t), t.workspace?.projectRoot, folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : labels[t.status]].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : rank(a) === 1 ? compareAttention(a, b) : b.updatedAt - a.updatedAt));
+  const tasks = (filter==="hidden" ? hidden : visible).filter(t => (filter !== "attention" || needsAttention(t)) && (!taskSearch || [t.title, owners.get(t.projectId), projectName(t), t.workspace?.projectRoot, folder(t.workspace?.cwd), t.run?.stopUnconfirmed ? "停止待确认" : taskLabel(t)].some(v => String(v || "").toLowerCase().includes(taskSearch)))).sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? compareExecutionOrder(a, b) : rank(a) === 1 ? compareAttention(a, b) : b.updatedAt - a.updatedAt));
   const rows = []; let previousGroup = -1, section;
   for (const task of tasks) {
     const group = rank(task);
@@ -551,7 +553,7 @@ function renderOverview() {
       const itemTask = stopHeld(lead) ? lead : execution || lead;
       const jump = button("desk-lead","",() => openTask(itemTask));
       jump.dataset.lead = itemTask.id;
-      const hint = execution || stopHeld(lead) ? hints.get(itemTask.id) : labels[itemTask.status] + " · " + date(itemTask.updatedAt);
+      const hint = execution || stopHeld(lead) ? hints.get(itemTask.id) : taskLabel(itemTask) + " · " + date(itemTask.updatedAt);
       jump.append(el("span","",itemTask.title || "未命名草稿"),el("span","desk-hint",hint));
       item.append(jump);
       panel.append(item);
@@ -1410,7 +1412,7 @@ function actionEditor(task) {
   if (kind === "accept") {
     fields.append(el("p", "review-intro", "先查看交付物与未完成事项，再选择结论。备注选填，执行器自报通过不会替你结项。"));
     const choices = el("fieldset", "review-choices"); choices.append(el("legend", "review-legend", "你的审核结论"));
-    for (const [id, label, help] of [["approve", "通过并结项", "确认本次结果可以接受，结束这项任务。"], ["changes", "需要修改", "记录需要改进的地方，保留待审核状态。"], ["later", "稍后再看", "暂不提交结论，保留当前选择与备注。"]]) {
+    for (const [id, label, help] of [["approve", "通过并结项", "确认本次结果可以接受，结束这项任务。"], ["changes", "需要修改", "保存修改意见，由你决定何时继续执行。"], ["later", "稍后再看", "暂不提交结论，保留当前选择与备注。"]]) {
       const option = el("label", "review-option"), radio = el("input"), text = el("span", "review-option-copy");
       radio.type = "radio"; radio.name = "review-decision"; radio.id = "review-" + id; radio.value = id; radio.checked = record.decision === id;
       text.append(el("strong", "", label), el("span", "", help)); option.append(radio, text); choices.append(option); choiceInputs.push(radio);
@@ -1562,7 +1564,7 @@ function resultView(task) {
       ["交付文件", retained + (missing ? "，" + missing + " 缺失" : "")],
       ["本轮实际检查", checksSummary + (pending ? "，" + pending + " 无结束回执" : "")],
       ["执行器自报验收", matched + " / " + (task.acceptance?.length || 0) + " 项有明确回报"],
-      ["人工审核", task.status === "done" ? "已结项" : "尚未确认"],
+      ["人工审核", reportReviewLabel(task)],
     ]) {
       const entry = el("div","review-ledger-entry"); entry.append(el("span","",label),el("strong","",value)); ledger.append(entry);
     }
@@ -1656,7 +1658,7 @@ function resultView(task) {
   if (task.reports?.length || task.reportHistory?.length) {
     evidence.append(el("h4", "", "历史运行"));
     for (const item of task.reports || task.reportHistory) {
-      const previous = disclosure(date(item.at) || "历史报告", markdown(item.summary), markdown(item.next));
+      const previous = disclosure((date(item.at) || "历史报告") + " · " + reportReviewLabel(task, item), markdown(item.summary), markdown(item.next));
       appendReportLink(previous, task, item);
       if (item.evidence?.length) previous.append(plainList(item.evidence.map(check => (check.passed === false ? "未通过 · " : "通过 · ") + check.command)));
       item.artifacts?.forEach((path,index) => {
@@ -1673,10 +1675,10 @@ function renderMarginNotes(task) {
   const hold = Boolean(task?.run?.stopUnconfirmed);
   const heading = el("div", "margin-kicker", "工作札记");
   const rule = el("div", "margin-rule");
-  const lead = el("h3", "margin-title", hold ? "停止尚未确认" : ({draft:"先确认要求",queued:"等待执行",running:"正在执行",paused:"任务已暂停",interrupted:"需要恢复",blocked:"需要处理",ready:"轮到你审核",decision:"等待你的判断",done:"已经结项"}[status] || "从目录开始"));
-  const info = el("p", "margin-copy", hold ? "先确认残留进程状态。不要继续执行任务或审核结项。" : ({draft:"在发布之前检查目标、交付内容和验收条件。讨论中的草稿不会自动执行。",queued:"已发布的任务正在排队。",running:"可以查看当前进展；需要调整时，先明确范围。",paused:"恢复前确认上次进展与要求。",interrupted:"核对执行记录，再决定如何继续。",blocked:"检查阻塞信息与未完成事项。",ready:"先读交付物与未核实事项，再选择审核结论；备注选填。",decision:"查看需要你决定的事项。",done:"可回看交付物与审核依据。"}[status] || "选择左侧的一项工作，查看当前简报或成果。"));
+  const lead = el("h3", "margin-title", hold ? "停止尚未确认" : ({draft:"先确认要求",queued:"等待执行",running:"正在执行",paused:"任务已暂停",interrupted:"需要恢复",blocked:"需要处理",ready:changesRequested(task) ? "已要求修改" : "轮到你审核",decision:"等待你的判断",done:"已经结项"}[status] || "从目录开始"));
+  const info = el("p", "margin-copy", hold ? "先确认残留进程状态。不要继续执行任务或审核结项。" : ({draft:"在发布之前检查目标、交付内容和验收条件。讨论中的草稿不会自动执行。",queued:"已发布的任务正在排队。",running:"可以查看当前进展；需要调整时，先明确范围。",paused:"恢复前确认上次进展与要求。",interrupted:"核对执行记录，再决定如何继续。",blocked:"检查阻塞信息与未完成事项。",ready:changesRequested(task) ? "修改意见已保存。继续执行任务后，再审核新成果。" : "先读交付物与未核实事项，再选择审核结论；备注选填。",decision:"查看需要你决定的事项。",done:"可回看交付物与审核依据。"}[status] || "选择左侧的一项工作，查看当前简报或成果。"));
   const notes = [heading, rule, lead, info];
-  if (task) { const meta = el("dl", "margin-meta"); meta.append(el("dt", "", "任务状态"), el("dd", "", labels[status] || status), el("dt", "", "规格版本"), el("dd", "", String(task.revision ?? "—")), el("dt", "", "权限"), el("dd", "", task.mode === "write" ? "可写" : "只读")); notes.push(meta); }
+  if (task) { const meta = el("dl", "margin-meta"); meta.append(el("dt", "", "任务状态"), el("dd", "", taskLabel(task)), el("dt", "", "规格版本"), el("dd", "", String(task.revision ?? "—")), el("dt", "", "权限"), el("dd", "", task.mode === "write" ? "可写" : "只读")); notes.push(meta); }
   const toc = el("nav", "margin-toc"); toc.setAttribute("aria-label", "本页目录");
   const items = Array.from(page.querySelectorAll(".detail-section")).filter(node => { if (!["section", "details"].includes(node.tagName.toLowerCase())) return false; let parent = node.parentElement; while (parent && parent !== page) { if (parent.className?.split?.(/\s+/).includes("detail-section")) return false; parent = parent.parentElement; } return true; });
   if (items.length) { toc.append(el("h4", "margin-kicker", "本页目录")); items.forEach((node, index) => { const title = node.querySelector("h3, summary"); if (!title || !title.textContent) return; const link = button("toc-link", String(index+1).padStart(2,"0") + "  " + title.textContent, () => { if (node.tagName.toLowerCase() === "details") node.open = true; node.setAttribute("tabindex", "-1"); node.focus({preventScroll:true}); node.scrollIntoView?.({block:"start", behavior:"auto"}); }); toc.append(link); }); notes.push(toc); }

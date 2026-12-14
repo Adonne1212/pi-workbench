@@ -117,7 +117,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {}, confirm: confirmPublish }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, changesRequested, reportReviewLabel, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
@@ -914,8 +914,14 @@ test('brief section edit focuses correct field and preserves locally edited valu
 
 test('review ledger distinguishes files, executor reports and unconfirmed human review', async () => {
   const f=fixture(); f.task.status='ready'; await f.settle(); await f.get('task-tab').click();
-  assert.match(f.get('detail-body').querySelector('.review-ledger').textContent,/人工审核尚未确认/);
-  f.task.status='done'; await f.poll(); assert.match(f.get('detail-body').querySelector('.review-ledger').textContent,/人工审核已结项/);
+  assert.match(f.get('detail-body').querySelector('.review-ledger').textContent,/待人工审核/);
+  f.task.report={summary:"初稿",reviewStatus:"changes_requested"}; await f.poll();
+  assert.match(f.get('detail-body').querySelector('.review-ledger').textContent,/已要求修改/);
+  assert.match(f.get('pane-hint').textContent,/继续执行后再审核/);
+  f.task.status='done'; f.task.report={summary:"旧版自动完成"}; await f.poll();
+  assert.match(f.get('detail-body').querySelector('.review-ledger').textContent,/无人工通过记录/);
+  f.task.accepted={at:Date.now(),note:"已核对"}; await f.poll();
+  assert.match(f.get('detail-body').querySelector('.review-ledger').textContent,/已通过人工审核/);
 });
 
 

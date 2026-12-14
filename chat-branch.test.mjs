@@ -247,6 +247,11 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
     const after=await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 2","result search");
     const result=JSON.parse(provider.lastTool);
     assert.equal(result.reports.length,8);
+    assert.equal(result.reports[0].version,"本轮");
+    assert.equal(result.reports[0].review,"待人工审核");
+    assert.equal(result.reports[1].version,"上一轮");
+    assert.equal(result.reports[1].review,"无人工通过记录");
+    assert.doesNotMatch(provider.lastTool,/outcome|reviewStatus|runsAgo/);
     assert.ok(result.nextCursor);
     assert.doesNotMatch(provider.lastTool,/春雷917|秋叶726/);
     provider.replies.push({tool_calls:[{index:0,id:"older_results",type:"function",function:{

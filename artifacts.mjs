@@ -1,3 +1,4 @@
+import { currentReport, reportReviewLabel } from "./web/task-rules.js";
 import { closeSync, createReadStream, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, relative, resolve, sep } from "node:path";
@@ -87,7 +88,7 @@ export function serveReportText(res, store, taskId, runId, viewing) {
     return;
   }
   const download = "/api/tasks/" + encodeURIComponent(taskId) + "/reports/" + encodeURIComponent(runId);
-  const version = task.report === report && !["queued","running"].includes(task.status) ? "本轮结果" : "历史运行";
+  const version = (currentReport(task) === report ? "本轮结果" : "历史运行") + " · " + reportReviewLabel(task, report);
   page(res, task.title, '<p>' + version + ' · ' + escape(new Date(report.at).toLocaleString("zh-CN")) +
     '</p><nav><a href="' + download + '">下载全文 Markdown</a></nav><pre id="source">' +
     escape(content) + '</pre>', true);

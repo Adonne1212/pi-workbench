@@ -56,6 +56,20 @@ export function currentReport(task) {
   if (!task?.report || ["queued", "running"].includes(task.status)) return null;
   return task.report;
 }
+export function changesRequested(task) {
+  return task?.status === "ready" && currentReport(task)?.reviewStatus === "changes_requested";
+}
+
+export function reportReviewLabel(task, report = currentReport(task)) {
+  const current = report === currentReport(task);
+  if (report?.reviewStatus === "accepted" || (current && task.accepted)) return "已通过人工审核";
+  if (report?.reviewStatus === "changes_requested") return "已要求修改";
+  if (current && task.status === "ready") return "待人工审核";
+  if (current && task.status === "blocked") return "执行受阻";
+  if (current && task.status === "decision") return "待决定";
+  return "无人工通过记录";
+}
+
 export function fieldsFromTask(task, directory = "") {
   const lines = value => Array.isArray(value) ? value.join("\n") : "";
   return {
@@ -124,6 +138,7 @@ function cue(task, queue, held) {
       report?.next || report?.summary || "查看阻塞原因";
     case "interrupted": return "核对已保存的工作，再决定是否继续";
     case "ready": {
+      if (changesRequested(task)) return "已要求修改，请继续执行后再审核";
       const missing = missingDeliverableFiles(task);
       if (missing.length) return "核对未留存的交付文件 · " + missing[0];
       return needsReviewReason(task) ? "核对验收缺项与限制，例外通过需说明理由" : "审核本轮成果和验收证据";

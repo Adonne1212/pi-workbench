@@ -209,6 +209,8 @@ test('HTTP review token prevents stale acceptance and makes a retried revision r
     const firstRun = f.store.reserve(); f.store.finish(draft.id, firstRun.run.id, { outcome: 'complete', summary: '第一次报告' });
     const old = (await f.state()).tasks.find(task => task.id === draft.id);
     assert.match(old.reviewToken, /^[0-9a-f]{64}$/);
+    f.store.control('note', draft.id, '人工审核：需要修改。');
+    assert.equal(f.store.read().tasks[draft.id].report.reviewStatus, 'pending');
     f.store.control('resume', draft.id); const nextRun = f.store.reserve();
     f.store.finish(draft.id, nextRun.run.id, { outcome: 'complete', summary: '第二次报告' });
     const stale = await f.post('/api/tasks/control', { id: draft.id, action: 'accept', value: '通过', expectedReview: old.reviewToken, clientActionId: 'http-stale-review' });
@@ -217,9 +219,21 @@ test('HTTP review token prevents stale acceptance and makes a retried revision r
     const revision = { id: draft.id, action: 'note', value: '人工审核：需要修改。\n- 缺少验证或证据', expectedReview: next.reviewToken, clientActionId: 'http-review-note' };
     const responses = await Promise.all([f.post('/api/tasks/control', revision), f.post('/api/tasks/control', revision)]);
     assert.deepEqual(responses.map(response => response.status), [200, 200]);
-    const saved = f.store.read().tasks[draft.id]; assert.equal(saved.notes.length, 1); assert.equal(saved.status, 'ready');
+    const saved = f.store.read().tasks[draft.id]; assert.equal(saved.notes.length, 2); assert.equal(saved.status, 'ready');
     const publicRecord = (await f.state()).tasks.find(task => task.id === draft.id);
     assert.notEqual(publicRecord.reviewToken, next.reviewToken); assert.equal(publicRecord.controlReceipts, undefined); assert.equal(publicRecord.pendingNoteCount, 1);
+    assert.equal(publicRecord.report.reviewStatus, 'changes_requested');
+    assert.throws(() => f.store.control('accept', draft.id, '通过'), /补充指令/);
+    f.store.control('resume', draft.id);
+    const rerun = f.store.reserve();
+    f.store.finish(draft.id, rerun.run.id, { outcome:'ready', summary:'修订报告' });
+    const revised = (await f.state()).tasks.find(task => task.id === draft.id);
+    assert.equal(revised.reportHistory.at(-1).reviewStatus, 'changes_requested');
+    assert.equal(revised.report.reviewStatus, 'pending');
+    f.store.control('accept', draft.id, '已核对', {expectedReview:revised.reviewToken});
+    const accepted = f.store.read().tasks[draft.id];
+    assert.equal(accepted.report.reviewStatus, 'accepted');
+    assert.equal(accepted.report.outcome, 'ready');
     assert.equal((await f.post('/api/tasks/control', { ...revision, value: '改动的内容' })).status, 409);
   } finally { await f.close(); }
 });

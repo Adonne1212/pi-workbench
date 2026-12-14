@@ -1,6 +1,6 @@
 import { isTaskHidden } from "./store.mjs";
 import { isBranchBlock } from "./workspace.mjs";
-import { currentReport, deskPlan, stopHeld } from "./web/task-rules.js";
+import { currentReport, reportReviewLabel, deskPlan, stopHeld } from "./web/task-rules.js";
 
 const pageSize = 20;
 const preview = text => typeof text === "string" && text ? text.slice(0, 240) : undefined;
@@ -13,7 +13,7 @@ export function overview(task) {
     updatedAt:task.updatedAt, revision:task.revision ?? 1,
     activity:preview(task.activity), next:preview(report?.next),
     stopUnconfirmed:stopHeld(task) || undefined, hidden:isTaskHidden(task) || undefined,
-    acceptedAt:task.accepted?.at,
+    review:report ? reportReviewLabel(task) : undefined, acceptedAt:task.accepted?.at,
   };
 }
 

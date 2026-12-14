@@ -383,6 +383,8 @@ export class TaskStore {
           if (!unfinished.has(task.status)) throw new Error("Start a follow-up task for new work.");
           if (task.status === "draft") throw new Error("请编辑当前草稿，不要把新要求追加为执行补充。");
           task.notes.push(text(value, "Task update", 4000));
+          // Only a version-checked review submission carries a decision.
+          if (expectedReview !== undefined && task.report) task.report.reviewStatus = "changes_requested";
           break;
         case "accept":
           if (!["ready", "decision"].includes(task.status)) throw new Error("This task has no result to accept.");

@@ -63,16 +63,34 @@ function reportMatches(store, tasks, query, maximum, offset, {cursor,runId}={}) 
   return matches;
 }
 
-// A cursor identifies the first unseen entry, not its changing position.
+// Report history is append-only. The current report keeps its ordinal when
+// reserve() archives it, even if a newer result arrives between tool calls.
 const pageSize = 8;
-export function recallResults(store, binding, keyword, offset=0, options={}) {
-  if (!Number.isSafeInteger(offset) || offset<0) throw new Error("结果片段位置无效。");
+export function recallResults(store, binding, keyword, cursor) {
   const task = boundTask(store.read().tasks,binding);
   const query = keyword?.trim();
   if (!query) throw new Error("请提供要在结果正文中查找的关键词。");
-  const reports = reportMatches(store,[task],query,pageSize+1,offset,options);
-  const nextCursor = reports[pageSize]?.runId;
-  const page=reports.slice(0,pageSize);
+  const versions = [...(task.reportHistory ?? []), task.report];
+  let offset = 0, anchor;
+  if (cursor !== undefined) {
+    const match = typeof cursor === "string" && /^([^:]+):([1-9]\d*):(0|[1-9]\d*):(.+)$/su.exec(cursor);
+    const report = match && versions[Number(match[2])-1];
+    if (!report?.runId || match[1] !== task.id || match[4] !== query || !Number.isSafeInteger(Number(match[3])))
+      throw new Error("请用原任务和相同关键词续查，或重新查询成果。");
+    offset = Number(match[3]);
+    anchor = offset ? {runId:report.runId} : {cursor:report.runId};
+  }
+  const reports = reportMatches(store,[task],query,pageSize+1,offset,anchor);
+  const resume = (hit,position) => {
+    const ordinal = versions.findIndex(report => report?.runId === hit.runId) + 1;
+    return [task.id,ordinal,position,query].join(":");
+  };
+  const nextCursor = reports[pageSize] && resume(reports[pageSize],0);
+  const page = reports.slice(0,pageSize).map(hit => {
+    const {taskId,runId,runsAgo,historical,nextPassage,...content} = hit;
+    return {...content, version:runsAgo===0 ? "本轮" : runsAgo===1 ? "上一轮" : runsAgo+" 轮前",
+      ...(nextPassage && {nextPassage:resume(hit,nextPassage)})};
+  });
   const coverage=page.some(report=>report.omittedChars>0)
     ? "仅返回关键词片段。omittedChars 是未展示的正文长度。不能断言其余部分一致或没有其他差异。" : undefined;
   return {taskId:task.id,coverage,reports:page,more:!!nextCursor,nextCursor};

@@ -150,6 +150,7 @@ test("recall pages preserve global queue position, review state and hidden bound
   assert.equal(ids.size,24);
   assert.ok(!ids.has(hidden.id) && !ids.has(held.id));
   assert.equal(recall.discussion().focused.next,undefined);
+  assert.doesNotMatch(JSON.stringify(recall.discussion()),/runId/);
   assert.match(recall.discussion().focused.attention,/全局队列第 1 位.*等待停止确认/);
   assert.equal(recall.find({allProjects:true}).tasks[0].stopUnconfirmed,true);
 });

@@ -286,9 +286,11 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
     };
     const id=complete("秋季","秋叶726");
     const original=store.read().tasks[id].report.runId;
+    let latest;
     for(let i=0;i<8;i++){
       store.control("resume",id);
       const run=store.reserve();
+      latest=run.run.id;
       store.finish(id,run.run.id,{outcome:"ready",summary:"校验码 新版"+i});
     }
     complete("春季","春雷917");
@@ -305,7 +307,9 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
     assert.equal(result.reports[0].review,"待人工审核");
     assert.equal(result.reports[1].version,"上一轮");
     assert.equal(result.reports[1].review,"无人工通过记录");
-    assert.doesNotMatch(provider.lastTool,/outcome|reviewStatus|runsAgo/);
+    assert.doesNotMatch(provider.lastTool,/outcome|reviewStatus|runsAgo|runId/);
+    assert.ok(!provider.lastTool.includes(original));
+    assert.doesNotMatch(provider.systemPrompts.at(-1),/runId/);
     assert.ok(result.nextCursor);
     assert.doesNotMatch(provider.lastTool,/春雷917|秋叶726/);
     provider.replies.push({tool_calls:[{index:0,id:"older_results",type:"function",function:{
@@ -314,13 +318,23 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
     await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 4","older results");
     const older=JSON.parse(provider.lastTool);
     assert.equal(older.reports.length,1);
-    assert.equal(older.reports[0].runId,original);
+    assert.equal(older.reports[0].version,"8 轮前");
+    assert.doesNotMatch(provider.lastTool,/runId|runsAgo|historical/);
+    assert.ok(!provider.lastTool.includes(original));
     assert.equal(older.reports[0].matchCount,3);
     assert.ok(older.reports[0].omittedChars>5000);
     assert.match(older.coverage,/仅返回关键词片段/);
     assert.match(older.reports[0].additionalExcerpts[0],/秋叶726/);
     assert.doesNotMatch(provider.lastTool,/春雷917/);
     assert.equal(after.focus,id);
+    provider.replies.push({tool_calls:[{index:0,id:"check_details",type:"function",function:{
+      name:"workbench_tasks",arguments:JSON.stringify({id})}}]});
+    await checkedPost(app,"/api/chat",{text:"查当前任务详情",expectedFocus:id},202);
+    await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 6","task detail");
+    assert.match(provider.lastTool,/校验码 新版/);
+    assert.doesNotMatch(provider.lastTool,/runId/);
+    assert.ok(!provider.lastTool.includes(latest));
+    assert.ok(!provider.systemPrompts.at(-1).includes(latest));
   });
 });
 

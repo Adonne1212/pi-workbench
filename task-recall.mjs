@@ -46,7 +46,7 @@ export function taskRecall(store, state, focus, modelHealth) {
     const report = currentReport(task);
     const review = task.status === "ready" || task.status === "decision";
     return { ...overview(task), ...deskFields(task), result:review ? preview(report?.summary) : undefined,
-      reportedAt:report?.at, runId:task.status === "queued" ? undefined : task.run?.id };
+      reportedAt:report?.at };
   }
   function discussion(prompt = "") {
     // An unambiguous project mention is a lookup hint only. Don't inject

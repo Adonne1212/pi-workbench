@@ -56,24 +56,21 @@ test("Pi retrieves older matching runs across new arrivals and scopes passage re
   const task={id:"a",workspace:{project:"root"},status:"ready",report:make(12),
     reportHistory:Array.from({length:11},(_,i)=>make(i+1))};
   const store={read:()=>({tasks:{a:task}})};
-  const read=(options={},offset=0)=>recallResults(store,{id:"a",project:"root"},"代号",offset,options);
+  const read=(cursor,query="代号")=>recallResults(store,{id:"a",project:"root"},query,cursor);
   const first=read();
   assert.ok(first.nextCursor);
   task.reportHistory.push(task.report);
   task.report=make(13);
-  const second=read({cursor:first.nextCursor});
-  assert.deepEqual(second.reports.map(r=>r.runId),["run-4","run-3","run-2","run-1"]);
+  const second=read(first.nextCursor);
+  assert.deepEqual(second.reports.map(r=>r.excerpt.slice(0,3)),["代号4","代号3","代号2","代号1"]);
   assert.equal(second.more,false);
-  assert.equal(second.reports[0].runsAgo,9);
-  const one=read({runId:"run-2"},1);
-  assert.equal(one.reports.length,1);
-  assert.match(one.reports[0].excerpt,/代号尾部2/);
-  assert.throws(()=>read({cursor:"foreign"}));
-  const other={...task,id:"b",report:make(21),reportHistory:[]};
+  assert.equal(second.reports[0].version,"9 轮前");
+  assert.doesNotMatch(JSON.stringify([first,second]),/runId|run-\d/);
+  assert.throws(()=>read("foreign"));
+  assert.throws(()=>read(first.nextCursor,"尾部"));
+  const other={...task,id:"b"};
   assert.throws(()=>recallResults({read:()=>({tasks:{a:task,b:other}})},
-    {id:"b",project:"root"},"代号",0,{cursor:first.nextCursor}));
-  assert.throws(()=>read({runId:"foreign"}));
-  assert.throws(()=>read({runId:"run-2",cursor:first.nextCursor}));
+    {id:"b",project:"root"},"代号",first.nextCursor));
 });
 
 test("literal result matches retain source offsets and group nearby hits without treating punctuation as regex",()=>{
@@ -98,14 +95,26 @@ test("result recall separates versions, covers headings and conclusions and page
   const [now,old]=find().reports;
   assert.match(JSON.stringify(now),/新稿726/);
   assert.match(JSON.stringify(old),/初稿342/);
-  assert.equal(now.runsAgo,0);
-  assert.equal(old.runsAgo,2);
+  assert.equal(now.version,"本轮");
+  assert.equal(old.version,"2 轮前");
   assert.equal(now.matchCount,7);
   assert.ok(now.omittedChars>1000);
   assert.match(find().coverage,/未展示/);
   assert.ok(JSON.stringify(now).length<1050);
-  assert.equal(now.nextPassage,2);
-  const page=find(now.nextPassage).reports[0];
+  assert.equal(typeof now.nextPassage,"string");
+  assert.doesNotMatch(now.nextPassage,/now/);
+  task.status="queued";
+  assert.equal(find(now.nextPassage).reports[0].version,"上一轮");
+  task.reportHistory.push(task.report);
+  task.status="running"; task.report=null;
+  assert.equal(find(now.nextPassage).reports[0].version,"上一轮");
+  task.status="ready"; task.report=report("later","再版789");
+  const continued=find(now.nextPassage);
+  assert.equal(continued.reports.length,1);
+  assert.doesNotMatch(JSON.stringify(continued),/再版789|初稿342/);
+  const page=continued.reports[0];
+  assert.equal(page.version,"上一轮");
+  assert.match(JSON.stringify(page),/新稿726/);
   assert.match(page.excerpt,/校验代号甲/);
   assert.match(JSON.stringify(page),/校验代号乙/);
   assert.match(JSON.stringify(find(page.nextPassage)),/校验代号丁/);

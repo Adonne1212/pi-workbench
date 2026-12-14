@@ -26,7 +26,7 @@ export function taskRecall(store, state, focus) {
     ...t, workspace:{...t.workspace,projectRoot:t.workspace.root}, projectId:owners.get(t.workspace.project)?.id, hidden:isTaskHidden(t),
     stopping:t.status === "running" && Boolean(t.run?.stopRequested), branchBlocked:isBranchBlock(t),
   }));
-  const plan = deskPlan(tasks, projects);
+  const plan = deskPlan(tasks, projects, "", state);
   const target = focus && Object.hasOwn(state.tasks,focus) ? state.tasks[focus] : null;
   const workspace = target?.workspace.project;
   function projectContext(project) {

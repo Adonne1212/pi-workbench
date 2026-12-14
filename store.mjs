@@ -409,11 +409,33 @@ export class TaskStore {
     });
   }
 
+  setDispatchPaused(paused, expectedVersion, expectedQueue) {
+    if (typeof paused !== "boolean" || !Number.isSafeInteger(expectedVersion))
+      throw new Error("请从案头选择全局派发操作。");
+    return this.update(state => {
+      const current = state.dispatch ?? {paused:false, version:0};
+      if (current.version !== expectedVersion || current.paused === paused)
+        throw new Error("全局派发状态已变化，请核对案头。");
+      if (!paused) {
+        const queue = Object.values(state.tasks).filter(t => t.status === "queued").sort(compareExecutionOrder);
+        if (!Array.isArray(expectedQueue) || expectedQueue.length !== queue.length ||
+            queue.some((task,i) => task.id !== expectedQueue[i]))
+          throw new Error("排队任务或顺序已变化，请核对全局队列后再恢复。");
+      }
+      state.dispatch = {paused, version:current.version + 1};
+      return state.dispatch;
+    });
+  }
+
   reserve(canDispatch) {
-    const current = Object.values(this.read().tasks);
+    const snapshot = this.read();
+    if (snapshot.dispatch?.paused) return undefined;
+    const current = Object.values(snapshot.tasks);
     if (!current.some(task => task.status === "queued") || current.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
     if (canDispatch && !canDispatch()) return undefined;
     return this.update(state => {
+      // The desk may have paused dispatch after the scheduler's initial read.
+      if (state.dispatch?.paused) return undefined;
       const tasks = Object.values(state.tasks);
       if (tasks.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
       const task = tasks.filter(task => task.status === "queued")

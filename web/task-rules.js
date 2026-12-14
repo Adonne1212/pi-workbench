@@ -125,12 +125,12 @@ const attentionRank = t => stopHeld(t) ? -1 : attentionOrder.indexOf(t.status);
 export function compareAttention(a,b) {
   return attentionRank(a)-attentionRank(b) || (b.priority || 0)-(a.priority || 0) || recent(a,b);
 }
-function cue(task, queue, held) {
+function cue(task, queue, waitReason) {
   if (stopHeld(task)) return "先核实进程是否已停止，队列暂不派发";
   if (task.branchBlocked) return "选择继续工作的目录或分支";
   const report = currentReport(task);
   switch (task.status) {
-    case "queued": return "全局队列第 " + queue.get(task.id) + " 位" + (held ? " · 等待停止确认" : "");
+    case "queued": return "全局队列第 " + queue.get(task.id) + " 位" + (waitReason ? " · " + waitReason : "");
     case "running": return task.stopping ? "正在暂停，等待执行器退出" :
       ({"Starting Pi worker.":"正在启动执行器","Preparing the project workspace.":"正在准备工作目录"})[task.activity] || task.activity || "正在执行";
     case "decision": return report?.next || "查看需要你决定的问题";
@@ -152,14 +152,16 @@ function cue(task, queue, held) {
 
 // Keep the dispatcher order global even when only one project is visible.
 // Attention order is for reading only. It never changes execution priority.
-export function deskPlan(tasks, projects = [], selected = "") {
+export function deskPlan(tasks, projects = [], selected = "", {dispatch, modelHealth} = {}) {
   const visible = tasks.filter(t => !t.hidden || stopHeld(t));
   const needs = visible.filter(needsAttention).sort(compareAttention);
   const active = visible.filter(t => !stopHeld(t) && ["running","queued"].includes(t.status)).sort(compareExecutionOrder);
   const done = visible.filter(t => !stopHeld(t) && t.status === "done").sort(recent);
   const queue = new Map(active.filter(t => t.status === "queued").map((t,i) => [t.id,i+1]));
   const held = needs.find(stopHeld);
-  const hints = new Map(visible.map(t => [t.id, String(cue(t,queue,held)).replace(/\s+/gu," ").trim().slice(0,180)]));
+  const waitReason = held ? "等待停止确认" : dispatch?.paused ? "全局派发已暂停" :
+    modelHealth === "unavailable" ? "等待模型服务恢复" : "";
+  const hints = new Map(visible.map(t => [t.id, String(cue(t,queue,waitReason)).replace(/\s+/gu," ").trim().slice(0,180)]));
   const byId = new Map(projects.map(p => [p.id,p]));
   const groups = new Map();
   for (const task of [...needs,...active,...done]) {
@@ -172,6 +174,6 @@ export function deskPlan(tasks, projects = [], selected = "") {
     else { group.active++; group.execution ??= task; }
   }
   const matches = t => !selected || t.projectId === selected;
-  return { needs:needs.filter(matches), active:active.filter(matches), done:done.filter(matches),
+  return { queue, waitReason, needs:needs.filter(matches), active:active.filter(matches), done:done.filter(matches),
     outside:needs.filter(t => !matches(t)).length, held, hints, groups:[...groups.values()] };
 }

@@ -40,6 +40,43 @@ async function setup(baseUrl) {
 const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
   checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
 
+test("global pause is atomic with claiming a worker, survives restart and rejects stale release", async()=>{
+  const f=await setup();
+  try {
+    const publish=async title=>{
+      const draft=await (await f.post("/api/drafts/create",{...fields(f.directory),title})).json();
+      assert.equal((await f.post("/api/drafts/publish",{id:draft.id,expectedRevision:1})).status,200);
+      return draft.id;
+    };
+    const current=await publish("正在执行");
+    const run=f.store.reserve().run.id;
+    const first=await publish("旧任务");
+    const pause={paused:true,expectedVersion:0};
+    assert.equal((await f.post("/api/dispatch",pause,"http://outside.invalid")).status,403);
+    assert.equal((await f.post("/api/dispatch",pause)).status,200);
+    assert.equal(f.store.read().tasks[current].status,"running");
+    f.store.finish(current,run,{outcome:"ready",summary:"完成"});
+    const release={paused:false,expectedVersion:1,expectedQueue:[first]};
+    await f.restart();
+    assert.deepEqual((await f.state()).dispatch,{paused:true,version:1});
+    const second=await publish("新增任务");
+    assert.equal(f.store.reserve(),undefined);
+    assert.equal((await f.post("/api/dispatch",release)).status,409);
+    f.store.control("priority",second,5);
+    assert.equal((await f.post("/api/dispatch",{...release,expectedQueue:[first,second]})).status,409);
+    assert.equal((await f.post("/api/dispatch",{...release,expectedQueue:[second,first]})).status,200);
+    assert.equal((await f.post("/api/dispatch",pause)).status,409);
+    const other=new TaskStore(f.home);
+    try {
+      assert.equal(f.store.reserve(()=>{other.setDispatchPaused(true,2);return true;}),undefined);
+      assert.equal((await f.post("/api/dispatch",{...release,expectedQueue:[second,first]})).status,409);
+      assert.equal(f.store.read().tasks[second].status,"queued");
+      other.setDispatchPaused(false,3,[second,first]);
+      assert.equal(f.store.reserve().id,second);
+    } finally {other.close();}
+  } finally {await f.close();}
+});
+
 test("health checks stay local, coalesce requests and age out successful results", async()=>{
   const agentDir=mkdtempSync(join(tmpdir(),"pi-probes-"));
   let calls=0,time=0;

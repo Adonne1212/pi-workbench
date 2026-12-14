@@ -808,6 +808,10 @@ button:disabled { opacity:.65; }
 .desk-outside { margin-top:14px }
 .desk-warning { display:flex; gap:6px 16px; flex-wrap:wrap; align-items:center; overflow-wrap:anywhere }
 .desk-warning button { text-align:left; white-space:normal; overflow-wrap:anywhere }
+.desk-dispatch { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 16px; margin-top:16px; font-size:15px; overflow-wrap:anywhere }
+.dispatch-review { min-width:0 }
+.dispatch-review summary { cursor:pointer; color:var(--accent); padding:6px 0 }
+.dispatch-review ol { margin:8px 0; padding-inline-start:1.6em; line-height:1.8 }
 .desk-projects { border-top:2px solid #a58b78; padding:18px 0 0; align-self:start }
 .desk-projects summary { cursor:pointer; font:700 21px/1.45 var(--serif); margin:0 0 10px }
 .desk-project { display:grid; gap:5px; padding:14px 0; margin-top:8px; border-top:1px solid #d5cbbb }

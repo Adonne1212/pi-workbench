@@ -95,6 +95,28 @@ test("real Pi leaves queued work untouched during a Strata outage and dispatches
   });
 });
 
+test("a published task waits for explicit global release even with an available Pi worker", {timeout:45000}, async()=>{
+  await withRealPi(async({runtime,directory,open,provider})=>{
+    const project=join(directory,"queued");
+    await mkdir(project);
+    const store=new TaskStore(runtime.home);
+    store.setDispatchPaused(true,0);
+    const task=store.create({title:"核对标题",objective:"只查标题",mode:"read",acceptance:["列出标题"],
+      workspace:{cwd:project,root:project,project,branch:null,commit:null}});
+    store.close();
+    provider.replies.push({content:JSON.stringify({outcome:"ready",summary:"完成核对"})});
+    const app=await open();
+    await delay(2000); // Includes a scheduler tick after session_start.
+    const state=await fetch(app.origin+"/api/state").then(r=>r.json());
+    assert.equal(state.dispatch.paused,true);
+    assert.equal(state.tasks[0].status,"queued");
+    assert.equal(provider.transcripts.length,0);
+    await checkedPost(app,"/api/dispatch",{paused:false,expectedVersion:1,expectedQueue:[task.id]},200);
+    await waitForState(app,s=>s.tasks[0].status==="ready","released queue",30000);
+    assert.equal(provider.transcripts.length,1);
+  });
+});
+
 async function withRealPi(run) {
   const installed = workbenchRuntime();
   const directory = await mkdtemp(join(tmpdir(), "pi-workbench-edit-"));

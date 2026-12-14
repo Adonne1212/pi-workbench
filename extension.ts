@@ -70,6 +70,7 @@ export default function workbench(pi: ExtensionAPI) {
     const widget = [
       "关注 · " + (focused ? clean(focused.title) + " · " + labels[focused.status] : "无"),
       "执行 · " + (running ? clean(running.title) + " · " + clean(running.activity) : "空闲"),
+      ...(state.dispatch?.paused ? ["全局派发已暂停 · 在网页案头恢复"] : []),
       "待处理 · " + (waiting.length ? waiting.length + " 项 · /tasks" : "无"),
     ];
     const signature = widget.join("\n");

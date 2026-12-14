@@ -230,10 +230,11 @@ function layout() {
   const task = newDraft ? null : focusedTask(), focus = state.tasks.find(item => item.id === state.focus);
   ui["task-tab"].textContent = newDraft || task?.status === "draft" ? "简报" : task ? "结果" : "任务";
   if (ui["workspace-title"]) ui["workspace-title"].textContent = view === "overview" ? "工作概览" : view === "chat" ? "工作台对话" : task?.title || (newDraft ? "新建任务简报" : "任务");
-  ui["pane-hint"].textContent = view === "overview" ? "按当前任务状态整理 · 不自动发布或执行" : view === "chat"
+  ui["pane-hint"].textContent = view === "overview" ? "按项目统筹任务 · 已发布的工作共用一个队列" : view === "chat"
     ? (focus ? taskOrigin(focus) + " · " + focus.title : "全局对话 · 讨论清楚后再发布任务")
     : task?.run?.stopUnconfirmed ? "停止尚未确认 · 请先核实进程状态"
     : (newDraft || task?.status === "draft") ? "尚未发布 · 确认简报后再执行"
+    : task?.status === "queued" ? queueHint(task)
     : changesRequested(task) ? "已要求修改 · 继续执行后再审核"
     : task?.status === "ready" ? "待你审核 · 先检查交付物与未完成事项" : "任务结果、交付物与执行证据";
   ui["pane-hint"].title = ui["pane-hint"].textContent;
@@ -287,7 +288,7 @@ async function control(task, action, value, record = null) {
     if (action === "note") taskFeedback.set(task.id, "补充已保存。" + (["running", "queued"].includes(changed.status) ? "执行器会收到补充，请根据结果检查是否落实。" : "任务尚未继续执行；准备好后可点击“继续执行任务”。"));
     if (action === "accept") taskFeedback.set(task.id, "审核结论已保存，任务已结项。");
     if (action === "priority") taskFeedback.set(task.id, "优先级已保存。");
-    if (action === "resume") taskFeedback.set(task.id, "任务已进入队列，等待执行器继续处理。");
+    if (action === "resume") taskFeedback.set(task.id, "任务已进入队列，派发状态可在案头查看。");
     if (action === "pause") taskFeedback.set(task.id, changed.status === "paused" ? "任务已暂停。" : "暂停请求已发送，请等待停止确认。");
     applied = true; detailKey = ""; render();
     return true;
@@ -475,12 +476,57 @@ function connectionSummary() {
   return ["Pi 已连接", response?.status === "responded" ? "上次请求已收到模型响应" : "本次启动后尚未验证模型"];
 }
 
+function queueHint(task) {
+  return deskPlan(state.tasks, state.projects, "", state).hints.get(task.id) || "等待执行";
+}
+
+function dispatchPanel(project, queue, held) {
+  const {paused, version} = state.dispatch ?? {paused:false, version:0};
+  const panel = el("div", "desk-dispatch");
+  const waiting = state.modelHealth === "unavailable";
+  const summary = paused ? "全局派发已暂停" : held ? "全局队列" :
+    waiting ? "模型恢复后按顺序执行" : "全局队列";
+  panel.append(el("span","",summary + " · " + queue.size + " 项排队"));
+  if (project) {
+    panel.append(button("text-button","查看全局队列 ↗",()=>selectDeskProject("")));
+    return panel;
+  }
+  const change = button("text-button",paused ? "恢复全局派发" : "暂停全局派发",async()=>{
+    if (change.disabled) return;
+    change.disabled = true;
+    try {
+      await post("/api/dispatch",{paused:!paused,expectedVersion:version,expectedQueue:paused ? [...queue.keys()] : undefined});
+    } catch (error) { showNotice(error.message); }
+    finally { await refresh(); change.disabled = false; }
+  });
+  if (!paused) {
+    panel.append(change,el("span","muted small","不影响正在执行的任务"));
+  } else {
+    const review = el("details","dispatch-review");
+    review.dataset.order = JSON.stringify([version,...queue.keys()]);
+    const previous = byId("overview-body").querySelector(".dispatch-review");
+    review.open = previous?.open === true && previous.dataset.order === review.dataset.order;
+    review.append(el("summary","","核对并恢复"));
+    const ordered = el("ol","");
+    const byTask = new Map(state.tasks.map(task=>[task.id,task]));
+    for (const id of queue.keys()) {
+      const task = byTask.get(id);
+      ordered.append(el("li","",task.title + " · " + taskOrigin(task)));
+    }
+    if (queue.size) review.append(ordered);
+    review.append(el("p","muted small",held ? "恢复后仍须核实停止状态。" : waiting ?
+      "恢复后，模型服务一旦可用就会自动派发。" : "恢复后，执行器空闲时会自动领取排队任务。"),change);
+    panel.append(review);
+  }
+  return panel;
+}
+
 function renderOverview() {
   if (view !== "overview") return;
   const project = renderProjectMenu();
-  const {needs, active, done, outside, held, hints, groups} = deskPlan(state.tasks, state.projects, project?.id);
+  const {needs, active, done, outside, held, hints, groups, queue} = deskPlan(state.tasks, state.projects, project?.id, state);
   const tasks = [...needs, ...active, ...done];
-  const key = JSON.stringify([project, connectionSummary(), state.focus, outside, held?.id, held?.title,
+  const key = JSON.stringify([project, connectionSummary(), state.dispatch, queue.size, state.focus, outside, held?.id, held?.title,
     state.projects?.map(p => [p.id,p.name]), tasks.map(t => [t.id,t.title,t.status,t.updatedAt,t.stopping,stopHeld(t),
       t.branchBlocked,t.projectId,projectName(t),t.priority,t.createdAt,hints.get(t.id)])]);
   if (key === overviewKey) return; overviewKey = key;
@@ -500,7 +546,7 @@ function renderOverview() {
   edition.append(el("span", "desk-edition-label", "工作台状态"), el("strong", "", label), el("span", "", detail));
   header.append(title, edition); root.append(header);
   const counts = el("div", "desk-counts");
-  for (const [n,label,sub] of [[needs.length,"需要你处理","草稿、审核、暂停与异常"],[active.length,"进行中","排队或执行"],[done.length,"已完成","已确认结项"]]) {
+  for (const [n,label,sub] of [[needs.length,"需要你处理","草稿、审核、暂停与异常"],[active.length,"进行中",active.filter(t=>t.status==="running").length + " 执行 · " + active.filter(t=>t.status==="queued").length + " 排队"],[done.length,"已完成","已确认结项"]]) {
     const metric = el("div", "desk-count"); metric.append(el("strong", "desk-number", String(n).padStart(2,"0")), el("span", "desk-count-label", label), el("span", "desk-count-sub", sub)); counts.append(metric);
   }
   root.append(counts);
@@ -511,6 +557,7 @@ function renderOverview() {
       button("text-button", "核实进程 · " + held.title + " ↗", () => openTask(held)));
     root.append(warning);
   }
+  if (queue.size || state.dispatch?.paused) root.append(dispatchPanel(project,queue,held));
   if (outside) root.append(button("text-button desk-outside", "其他项目还有 " + outside + " 项待处理 · 查看全部", () => selectDeskProject("")));
   const names = new Map((state.projects || []).map(p => [p.id,p.name]));
   const rowFor = (task, detail = true) => {
@@ -1314,7 +1361,7 @@ async function saveDraft(record, publish) {
     if (publish) {
       const response = await post("/api/drafts/publish", { id: task.id, expectedRevision: task.revision });
       task = replaceTask(response.task || response); removeLocal("pi-workbench:draft:" + task.id); draftRecords.delete(task.id);
-      showNotice("任务已发布，执行器将按本次规格处理。");
+      showNotice(state.dispatch?.paused ? "任务已排队。全局派发已暂停，请在案头核对后恢复。" : "任务已发布，执行器将按本次规格处理。");
     } else showNotice("草稿已保存，尚未启动执行。");
     editingDraftId = null; draftUI = null; detailKey = ""; setView("task", task.id); ui["task-panel"].scrollTop = 0;
   } catch (error) {
@@ -1593,7 +1640,7 @@ function resultView(task) {
   }
   const executing = ["running", "queued"].includes(task.status);
   if (task.activity && (executing || !report?.summary)) root.append(section("当前进展", markdown(task.activity)));
-  else if (task.status === "queued") root.append(section("当前进展", el("p", "", "已进入队列，等待执行器启动。")));
+  else if (task.status === "queued") root.append(section("当前进展", el("p", "", queueHint(task))));
   if (report?.artifacts?.length) {
     const artifacts = el("ul", "artifacts");
     report.artifacts.forEach((path, index) => {
@@ -1679,7 +1726,7 @@ function renderMarginNotes(task) {
   const heading = el("div", "margin-kicker", "工作札记");
   const rule = el("div", "margin-rule");
   const lead = el("h3", "margin-title", hold ? "停止尚未确认" : ({draft:"先确认要求",queued:"等待执行",running:"正在执行",paused:"任务已暂停",interrupted:"需要恢复",blocked:"需要处理",ready:changesRequested(task) ? "已要求修改" : "轮到你审核",decision:"等待你的判断",done:"已经结项"}[status] || "从目录开始"));
-  const info = el("p", "margin-copy", hold ? "先确认残留进程状态。不要继续执行任务或审核结项。" : ({draft:"在发布之前检查目标、交付内容和验收条件。讨论中的草稿不会自动执行。",queued:"已发布的任务正在排队。",running:"可以查看当前进展；需要调整时，先明确范围。",paused:"恢复前确认上次进展与要求。",interrupted:"核对执行记录，再决定如何继续。",blocked:"检查阻塞信息与未完成事项。",ready:changesRequested(task) ? "修改意见已保存。继续执行任务后，再审核新成果。" : "先读交付物与未核实事项，再选择审核结论；备注选填。",decision:"查看需要你决定的事项。",done:"可回看交付物与审核依据。"}[status] || "选择左侧的一项工作，查看当前简报或成果。"));
+  const info = el("p", "margin-copy", hold ? "先确认残留进程状态。不要继续执行任务或审核结项。" : ({draft:"在发布之前检查目标、交付内容和验收条件。讨论中的草稿不会自动执行。",queued:status === "queued" ? queueHint(task) : "",running:"可以查看当前进展；需要调整时，先明确范围。",paused:"恢复前确认上次进展与要求。",interrupted:"核对执行记录，再决定如何继续。",blocked:"检查阻塞信息与未完成事项。",ready:changesRequested(task) ? "修改意见已保存。继续执行任务后，再审核新成果。" : "先读交付物与未核实事项，再选择审核结论；备注选填。",decision:"查看需要你决定的事项。",done:"可回看交付物与审核依据。"}[status] || "选择左侧的一项工作，查看当前简报或成果。"));
   const notes = [heading, rule, lead, info];
   if (task) { const meta = el("dl", "margin-meta"); meta.append(el("dt", "", "任务状态"), el("dd", "", taskLabel(task)), el("dt", "", "规格版本"), el("dd", "", String(task.revision ?? "—")), el("dt", "", "权限"), el("dd", "", task.mode === "write" ? "可写" : "只读")); notes.push(meta); }
   const toc = el("nav", "margin-toc"); toc.setAttribute("aria-label", "本页目录");
@@ -1707,7 +1754,7 @@ function renderTask() {
   draftUI = null;
   if (!task) { if (detailKey !== "empty") ui["detail-body"].replaceChildren(section("还没有选择任务", el("p", "muted", "从左侧选择一项任务，或先在对话里讨论。"))); detailKey = "empty"; renderMarginNotes(null); return; }
   actionForm = currentAction(task);
-  const key = JSON.stringify([task, state.focus, actionForm, taskFeedback.get(task.id), pendingTaskActions.get(task.id), state.connection]);
+  const key = JSON.stringify([task, state.focus, actionForm, taskFeedback.get(task.id), pendingTaskActions.get(task.id), state.connection, task.status === 'queued' && queueHint(task)]);
   if (key === detailKey) return;
   const existingForm = ui["detail-body"].querySelector(".detail-form");
   if (actionForm && existingForm?.dataset.actionKey === actionStorageKey(task.id, actionForm.kind) && existingForm.getAttribute("data-rebuild") !== "true") {

@@ -394,11 +394,11 @@ export async function openWebWorkbench(runtime, port = 4173) {
           res.writeHead(304, { ETag: tag });
           return res.end();
         }
-        const { focus, tasks } = store.read();
+        const { focus, tasks, dispatch } = store.read();
         const projects = store.projects.list();
         const owners = new Map(projects.flatMap(p => p.roots.map(root => [root.identity, p.id])));
         res.setHeader("ETag", tag);
-        json(200, { ...live, focus, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision, decisionVersion:p.decisionVersion,
+        json(200, { ...live, focus, dispatch:dispatch ?? {paused:false, version:0}, projects: projects.map(p => ({id:p.id, name:p.name, goal:p.goal, revision:p.revision, decisionVersion:p.decisionVersion,
           directories:p.roots.map(root => root.directory)})),
           tasks: Object.values(tasks).map(task => ({...publicTask(task), projectId:owners.get(task.workspace.project) ?? null})),
           more: Boolean(conversation.sessionFile && (records.length > 100 || conversation.accumulator.compacted)),
@@ -420,7 +420,10 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "POST") {
         if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
         const body = await jsonBody(req, bodyLimit(url.pathname));
-        if (url.pathname === "/api/search") {
+        if (url.pathname === "/api/dispatch") {
+          try { json(200, store.setDispatchPaused(body.paused, body.expectedVersion, body.expectedQueue)); }
+          catch (error) { throw new HttpError(409,error.message); }
+        } else if (url.pathname === "/api/search") {
           const current = () => body.branch && body.branch === conversation.branch && !versions.pending;
           if (!current()) throw new HttpError(409, "对话版本已变化，请刷新后重新查找。");
           const results = await searchRecords(store, conversation, body);

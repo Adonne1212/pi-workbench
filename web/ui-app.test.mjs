@@ -81,6 +81,10 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       if (requests.at(-1).validator === stateValidator) return {status:304, ok:false};
       return {...json(200, state), headers:{get: () => stateValidator}};
     }
+    if (url === '/api/dispatch') {
+      state.dispatch = {paused:body.paused, version:body.expectedVersion+1};
+      return json(200,state.dispatch);
+    }
     if (url === '/api/search') return json(200, {branch:state.branch, tasks:[], decisions:[],
       reports:body.query==="实测 & 判断" ? [{taskId:task.id,runId:"old",historical:true,matchCount:3,excerpt:body.query,at:2}] : [],
       messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',origin:Boolean(body.taskId),taskId:task.id}]});
@@ -122,6 +126,33 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
 }
+
+test("global dispatch shows recovery order across projects without disturbing the composer",async()=>{
+  const f=fixture();
+  f.state.modelHealth="unavailable";
+  f.state.tasks.push({...f.task,id:"low",title:"论文",priority:0,status:"queued"},
+    {...f.task,id:"high",title:"代码",priority:2,status:"queued"});
+  await f.settle(); await f.poll();
+  f.get("prompt").value="草稿"; await f.get("prompt").fire("input");
+  await f.get("overview-tab").click();
+  const desk=f.get("overview-body");
+  assert.match(desk.textContent,/全局队列第 1 位 · 等待模型服务恢复/);
+  const action=()=>desk.querySelector(".desk-dispatch").querySelector("button");
+  await action().click(); await f.settle();
+  assert.match(desk.textContent,/全局派发已暂停/);
+  const review=desk.querySelector(".dispatch-review");
+  assert.match(review.textContent,/代码.*论文/);
+  review.open=true;
+  f.state.modelHealth="reachable"; await f.poll();
+  assert.equal(desk.querySelector(".dispatch-review").open,true);
+  f.state.tasks.find(t=>t.id==="low").priority=3;
+  await f.poll();
+  assert.equal(desk.querySelector(".dispatch-review").open,false);
+  await action().click(); await f.settle();
+  assert.deepEqual(f.requests.filter(r=>r.url==="/api/dispatch").map(r=>r.body),[
+    {paused:true,expectedVersion:0},{paused:false,expectedVersion:1,expectedQueue:["low","high"]}]);
+  assert.equal(f.get("prompt").value,"草稿");
+});
 
 test('model failure, retry and recovery update the desk without task changes or a false disconnect', async () => {
   const f=fixture(); await f.settle(); await f.get('overview-tab').click();

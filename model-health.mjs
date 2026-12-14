@@ -32,12 +32,16 @@ export function modelHealth({agentDir, model}, request = fetch, now = Date.now) 
     });
   }
   function snapshot() {
-    if (checked === undefined || now() - checked >= 10000) void refresh();
-    return status;
+    const age = checked === undefined ? Infinity : now() - checked;
+    if (age < 0 || age >= 10000) void refresh();
+    // Allow one probe timeout plus a polling interval during normal refreshes.
+    // A newly opened tab must not present an old successful check as current.
+    return age < 0 || age >= 14000 ? "checking" : status;
   }
   // Called synchronously only when a worker could actually claim queued work.
   function canDispatch() {
-    if (checked === undefined || now() - checked >= (status === "reachable" ? 3000 : 10000)) {
+    const age = checked === undefined ? Infinity : now() - checked;
+    if (age < 0 || age >= (status === "reachable" ? 3000 : 10000)) {
       void refresh();
       return false;
     }

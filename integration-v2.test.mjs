@@ -108,6 +108,16 @@ test("health checks stay local, coalesce requests and age out successful results
     health.snapshot();
     assert.equal(await health.refresh(),false);
     assert.equal(calls,3);
+    calls=0;
+    assert.equal(await health.refresh(),true);
+    time+=31000;
+    assert.equal(health.snapshot(),"checking");
+    assert.equal(await health.refresh(),false);
+    assert.equal(health.snapshot(),"unavailable");
+    time=0;
+    assert.equal(health.snapshot(),"checking");
+    assert.equal(health.canDispatch(),false);
+    assert.equal(await health.refresh(),false);
   } finally {rmSync(agentDir,{recursive:true,force:true});}
 });
 

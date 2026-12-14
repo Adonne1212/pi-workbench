@@ -16,13 +16,13 @@ function snippet(text, query) {
 
 // Both the web search and Pi recall follow the same reference. A global
 // creation request links only the user's text, never the rest of the turn.
-function discussionHits(task, tasks, receipts, session, user, hits) {
-  if (!user) return [];
-  if (receipts.discussionOf(user,session,tasks).taskId === task.id) return hits;
+function discussionScope(task, tasks, receipts, session, user) {
+  if (!user) return;
+  if (receipts.discussionOf(user,session,tasks).taskId === task.id) return "task";
   const origin = task.draftOrigin;
   if (!origin?.request || origin.id !== user.id || origin.project !== task.workspace.project ||
-      receipts.globalRequest(user,session) !== origin.request) return [];
-  return hits.filter(hit => hit.id === user.id).map(hit => ({...hit,origin:true}));
+      receipts.globalRequest(user,session) !== origin.request) return;
+  return "origin";
 }
 
 function boundTask(tasks, binding) {
@@ -34,7 +34,7 @@ function boundTask(tasks, binding) {
 
 // Filter tasks before reading stored text. Sort metadata first so that a
 // frequently edited task cannot displace a more recent result elsewhere.
-function reportMatches(store, tasks, query, maximum, offset) {
+function reportMatches(store, tasks, query, maximum, offset, {cursor,runId}={}) {
   const runs = [];
   for (const task of tasks) {
     // Count every intervening version, even when the query does not match it.
@@ -45,8 +45,15 @@ function reportMatches(store, tasks, query, maximum, offset) {
       runsAgo++;
     }
   }
+  runs.sort((a,b)=>b.report.at-a.report.at);
+  if (cursor !== undefined && runId !== undefined) throw new Error("请选择继续翻页或查看指定版本。");
+  const anchor = cursor ?? runId;
+  const start = anchor === undefined ? 0 : runs.findIndex(item=>item.report.runId===anchor);
+  if (start < 0) throw new Error("本任务中找不到该运行版本，请重新查询。");
   const matches = [];
-  for (const {task,report,runsAgo} of runs.sort((a,b)=>b.report.at-a.report.at)) {
+  for (let i=start; i<runs.length; i++) {
+    const {task,report,runsAgo} = runs[i];
+    if (runId !== undefined && i !== start) break;
     const passages = reportPassages(reportContent(store,task.id,report),query,offset);
     if (!passages) continue;
     matches.push({taskId:task.id,runId:report.runId,at:report.at,runsAgo,...passages,
@@ -56,44 +63,54 @@ function reportMatches(store, tasks, query, maximum, offset) {
   return matches;
 }
 
-export function recallResults(store, binding, keyword, offset=0) {
+// A cursor identifies the first unseen entry, not its changing position.
+const pageSize = 8;
+export function recallResults(store, binding, keyword, offset=0, options={}) {
   if (!Number.isSafeInteger(offset) || offset<0) throw new Error("结果片段位置无效。");
   const task = boundTask(store.read().tasks,binding);
   const query = keyword?.trim();
   if (!query) throw new Error("请提供要在结果正文中查找的关键词。");
-  const reports = reportMatches(store,[task],query,9,offset);
-  return {taskId:task.id,reports:reports.slice(0,8),more:reports.length>8};
+  const reports = reportMatches(store,[task],query,pageSize+1,offset,options);
+  const nextCursor = reports[pageSize]?.runId;
+  const page=reports.slice(0,pageSize);
+  const coverage=page.some(report=>report.omittedChars>0)
+    ? "仅返回关键词片段。omittedChars 是未展示的正文长度。不能断言其余部分一致或没有其他差异。" : undefined;
+  return {taskId:task.id,coverage,reports:page,more:!!nextCursor,nextCursor};
 }
 
-// The extension already has the active branch in memory. Walk backwards
-// from the previous turn, ignoring summaries, tool output and hidden reasoning.
-export function recallDiscussion(branch, receipts, session, tasks, binding, keyword = "") {
+// Newest turns first, but read each turn forward so a long answer can
+// continue on the next page without losing the first part of the turn.
+export function recallDiscussion(branch, receipts, session, tasks, binding, keyword = "", cursor) {
   const task = boundTask(tasks,binding);
   const query = keyword.trim().toLowerCase();
   const messages = [];
-  const start = branch.findLastIndex(e => e.type === "message" && e.message.role === "user");
-  let hits = [];
-  const max = 8;
-  for (let i = start - 1; i >= 0; i--) {
-    const entry = branch[i];
-    if (entry.type !== "message") continue;
-    const m = entry.message;
-    if (m.role !== "user" && m.role !== "assistant") continue;
-    const text = userText(m);
-    const id = m.role + ":" + m.timestamp;
-    const excerpt = snippet(text, query);
-    if (excerpt && Number.isFinite(m.timestamp) && m.stopReason !== "error" && m.stopReason !== "aborted") {
-      if (hits.length > max) hits.shift();
-      hits.push({id, role:m.role, at:m.timestamp, excerpt});
+  let end = branch.findLastIndex(e => e.type === "message" && e.message.role === "user");
+  for (let i=end-1; i>=0; i--) {
+    const entry=branch[i];
+    if (entry.type !== "message" || entry.message.role !== "user") continue;
+    const stop=end;
+    end=i;
+    if (!Number.isFinite(entry.message.timestamp)) continue;
+    const user={id:"user:"+entry.message.timestamp,text:userText(entry.message)};
+    const scope=discussionScope(task,tasks,receipts,session,user);
+    if (!scope) continue;
+    for (let j=i; j<(scope==="origin" ? i+1 : stop); j++) {
+      if (branch[j].type !== "message") continue;
+      const m=branch[j].message;
+      if (j!==i && m.role!=="assistant") continue;
+      if (!Number.isFinite(m.timestamp) || m.stopReason==="error" || m.stopReason==="aborted") continue;
+      const id=m.role+":"+m.timestamp;
+      const position=branch[j].id ?? id;
+      if (cursor!==undefined && position!==cursor) continue;
+      const excerpt=snippet(j===i ? user.text : userText(m),query);
+      if (!excerpt) continue;
+      cursor=undefined;
+      if (messages.length===pageSize) return {taskId:task.id,messages,more:true,nextCursor:position};
+      messages.push({id,role:m.role,at:m.timestamp,excerpt,...(scope==="origin" && {origin:true})});
     }
-    if (m.role !== "user") continue;
-    if (hits.length && Number.isFinite(m.timestamp)) {
-      messages.push(...discussionHits(task,tasks,receipts,session,{id,text},hits).reverse());
-      if (messages.length > max) break;
-    }
-    hits = [];
   }
-  return {taskId:task.id, messages:messages.slice(0,max), more:messages.length > max};
+  if (cursor!==undefined) throw new Error("当前任务或对话版本中找不到续查位置，请重新查询。");
+  return {taskId:task.id,messages,more:false};
 }
 
 // Walk the selected branch newest first. A page may split a user/assistant
@@ -127,7 +144,9 @@ async function taskDiscussion(store, chat, taskId, query) {
   if (!Object.hasOwn(tasks,taskId) || isTaskHidden(task)) throw unavailable();
   const results = {branch:chat.branch, tasks:[], decisions:[], messages:[]};
   for await (const {user,hits} of matchingTurns(chat,query)) {
-    const selected = discussionHits(task,tasks,chat.receipts,chat.sessionFile,user,hits);
+    const scope = discussionScope(task,tasks,chat.receipts,chat.sessionFile,user);
+    if (!scope) continue;
+    const selected = scope === "task" ? hits : hits.filter(hit=>hit.id===user.id).map(hit=>({...hit,origin:true}));
     // Recent turns first, but keep each question ahead of its replies.
     results.messages.push(...selected.slice(0,limit-results.messages.length).reverse());
     if (results.messages.length === limit) break;

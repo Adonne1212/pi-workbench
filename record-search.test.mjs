@@ -32,12 +32,58 @@ test("Pi recall requires the original task and workspace and returns only past t
   assert.throws(()=>read());
 });
 
+test("Pi continues a long turn without dropping early answers or following an unrelated branch",()=>{
+  const tasks={a:{id:"a",workspace:{project:"root"}}},binding={id:"a",project:"root"};
+  const receipts={discussionOf:m=>({taskId:m.text==="不相关"?"b":"a"})};
+  const entry=(id,role,content)=>({id:"entry-"+id,type:"message",message:{timestamp:id,role,content}});
+  const branch=[entry(1,"user","前一轮"),entry(2,"user","不相关"),entry(3,"assistant","其他任务的回答"),
+    entry(4,"user","原问题"),...Array.from({length:18},(_,i)=>entry(i+5,"assistant","答复"+i)),entry(23,"user","现在")];
+  const read=cursor=>recallDiscussion(branch,receipts,"s",tasks,binding,"",cursor);
+  const first=read();
+  assert.ok(first.nextCursor);
+  const second=read(first.nextCursor);
+  const last=read(second.nextCursor);
+  assert.deepEqual([first,second,last].flatMap(p=>p.messages.map(m=>m.excerpt)),
+    ["原问题",...Array.from({length:18},(_,i)=>"答复"+i),"前一轮"]);
+  assert.equal(last.more,false);
+  assert.throws(()=>read("entry-3"));
+  branch.splice(4,18);
+  assert.throws(()=>read(first.nextCursor));
+});
+
+test("Pi retrieves older matching runs across new arrivals and scopes passage reads by run",()=>{
+  const make=n=>({runId:"run-"+n,at:n,summary:"代号"+n+"甲".repeat(160)+"代号尾部"+n});
+  const task={id:"a",workspace:{project:"root"},status:"ready",report:make(12),
+    reportHistory:Array.from({length:11},(_,i)=>make(i+1))};
+  const store={read:()=>({tasks:{a:task}})};
+  const read=(options={},offset=0)=>recallResults(store,{id:"a",project:"root"},"代号",offset,options);
+  const first=read();
+  assert.ok(first.nextCursor);
+  task.reportHistory.push(task.report);
+  task.report=make(13);
+  const second=read({cursor:first.nextCursor});
+  assert.deepEqual(second.reports.map(r=>r.runId),["run-4","run-3","run-2","run-1"]);
+  assert.equal(second.more,false);
+  assert.equal(second.reports[0].runsAgo,9);
+  const one=read({runId:"run-2"},1);
+  assert.equal(one.reports.length,1);
+  assert.match(one.reports[0].excerpt,/代号尾部2/);
+  assert.throws(()=>read({cursor:"foreign"}));
+  const other={...task,id:"b",report:make(21),reportHistory:[]};
+  assert.throws(()=>recallResults({read:()=>({tasks:{a:task,b:other}})},
+    {id:"b",project:"root"},"代号",0,{cursor:first.nextCursor}));
+  assert.throws(()=>read({runId:"foreign"}));
+  assert.throws(()=>read({runId:"run-2",cursor:first.nextCursor}));
+});
+
 test("literal result matches retain source offsets and group nearby hits without treating punctuation as regex",()=>{
   const text="İ[A+B] [a+b] "+ "段".repeat(160) +"[a+b]";
   const query="[a+b]";
   assert.deepEqual([...literalMatches(text,query)].map(m=>text.slice(m.start,m.end)),["[A+B]","[a+b]","[a+b]"]);
   const web=reportPassages(text,query);
   assert.equal(web.matchCount,3);
+  assert.equal(reportPassages("校验报告","校验",0).omittedChars,0);
+  assert.equal(reportPassages("码"+"甲".repeat(60)+"码"+"乙".repeat(160),"码",0).omittedChars,70);
   assert.equal(web.additionalExcerpts,undefined);
   assert.equal(reportPassages(text,query,0).additionalExcerpts.length,1);
 });
@@ -55,6 +101,8 @@ test("result recall separates versions, covers headings and conclusions and page
   assert.equal(now.runsAgo,0);
   assert.equal(old.runsAgo,2);
   assert.equal(now.matchCount,7);
+  assert.ok(now.omittedChars>1000);
+  assert.match(find().coverage,/未展示/);
   assert.ok(JSON.stringify(now).length<1050);
   assert.equal(now.nextPassage,2);
   const page=find(now.nextPassage).reports[0];

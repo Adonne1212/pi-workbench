@@ -231,6 +231,12 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
       return task.id;
     };
     const id=complete("秋季","秋叶726");
+    const original=store.read().tasks[id].report.runId;
+    for(let i=0;i<8;i++){
+      store.control("resume",id);
+      const run=store.reserve();
+      store.finish(id,run.run.id,{outcome:"ready",summary:"校验码 新版"+i});
+    }
     complete("春季","春雷917");
     store.control("focus",id);
     store.close();
@@ -240,9 +246,20 @@ test("Pi can search past result bodies only in the bound task", {timeout:60000},
     await checkedPost(app,"/api/chat",{text:"查一下成果的校验码",expectedFocus:id},202);
     const after=await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 2","result search");
     const result=JSON.parse(provider.lastTool);
-    assert.equal(result.reports.length,1);
-    assert.equal(result.reports[0].matchCount,3);
-    assert.match(result.reports[0].additionalExcerpts[0],/秋叶726/);
+    assert.equal(result.reports.length,8);
+    assert.ok(result.nextCursor);
+    assert.doesNotMatch(provider.lastTool,/春雷917|秋叶726/);
+    provider.replies.push({tool_calls:[{index:0,id:"older_results",type:"function",function:{
+      name:"workbench_discussion",arguments:JSON.stringify({query:"校验码",results:true,cursor:result.nextCursor})}}]});
+    await checkedPost(app,"/api/chat",{text:"再查更早的版本",expectedFocus:id},202);
+    await waitForState(app,s=>!s.busy && s.messages.at(-1)?.text==="回执 4","older results");
+    const older=JSON.parse(provider.lastTool);
+    assert.equal(older.reports.length,1);
+    assert.equal(older.reports[0].runId,original);
+    assert.equal(older.reports[0].matchCount,3);
+    assert.ok(older.reports[0].omittedChars>5000);
+    assert.match(older.coverage,/仅返回关键词片段/);
+    assert.match(older.reports[0].additionalExcerpts[0],/秋叶726/);
     assert.doesNotMatch(provider.lastTool,/春雷917/);
     assert.equal(after.focus,id);
   });

@@ -21,10 +21,13 @@ export function reportPassages(text, query, offset) {
   }
   if (!positions.length) return;
   if (offset !== undefined && last) positions.push(last);
+  let shown=0, previousEnd=0;
   const [excerpt,...additionalExcerpts]=positions.map(({start,end})=>{
-    const left=Math.max(0,start-52), right=end+90;
+    const left=Math.max(0,start-52), right=Math.min(text.length,end+90);
+    shown+=right-Math.max(previousEnd,left);
+    previousEnd=right;
     return (left ? "…" : "") + text.slice(left,right).replace(/\s+/gu," ") + (right<text.length ? "…" : "");
   });
-  return {excerpt,matchCount,...(additionalExcerpts.length && {additionalExcerpts}),
+  return {excerpt,matchCount,...(offset !== undefined && {omittedChars:text.length-shown}),...(additionalExcerpts.length && {additionalExcerpts}),
     ...(offset !== undefined && count>offset+3 && {nextPassage:offset+2})};
 }

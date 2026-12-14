@@ -40,6 +40,44 @@ async function setup(baseUrl) {
 const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
   checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
 
+test("retaining empty or mismatched documents does not clear review warnings, even after the live file changes",async()=>{
+  const f=await setup();
+  try {
+    const names=["说明.docx","记录.pdf","空表.xlsx","分享.pptx"];
+    const files=["网页错误","%PDF-1.7\ntruncated","","PK\u0003\u0004truncated"];
+    names.forEach((name,i)=>writeFileSync(join(f.directory,name),files[i]));
+    const spec={...fields(f.directory),deliverables:names};
+    const draft=await (await f.post("/api/drafts/create",spec)).json();
+    f.store.publishDraft(draft.id,1,{source:"web"});
+    const run=f.store.reserve();
+    const finish=(r,artifacts)=>f.store.finish(draft.id,r.run.id,{outcome:"ready",summary:"已提交",artifacts,
+      reportedChecks:[{id:"AC-01",status:"PASS"}]});
+    finish(run,names);
+    const current=async()=>(await f.state()).tasks.find(t=>t.id===draft.id);
+    const task=await current();
+    assert.deepEqual(task.report.artifactStates,names.map(()=>"saved"));
+    assert.match(task.report.artifactWarnings[0],/Word/);
+    assert.match(task.report.artifactWarnings[1],/PDF/);
+    assert.match(task.report.artifactWarnings[2],/空文件/);
+    assert.match(task.report.artifactWarnings[3],/PowerPoint/);
+    const accept={id:draft.id,action:"accept",expectedReview:task.reviewToken,value:"人工审核：通过并结项。"};
+    assert.equal((await f.post("/api/tasks/control",accept)).status,409);
+    writeFileSync(join(f.directory,names[1]),"new file");
+    f.store.control("resume",draft.id);
+    const next=f.store.reserve();
+    finish(next,[]);
+    const latest=await current();
+    assert.equal(latest.report.artifactWarnings,undefined);
+    assert.deepEqual(latest.reportHistory.at(-1).artifactWarnings,task.report.artifactWarnings);
+    const url=f.app.origin+"/api/tasks/"+draft.id+"/artifacts/1";
+    const query="?v="+run.run.id;
+    const opened=await fetch(url+"/open"+query);
+    assert.match(opened.headers.get("content-type"),/text\/html/);
+    assert.match(await opened.text(),/PDF.*下载原文件/s);
+    assert.equal(await (await fetch(url+query)).text(),files[1]);
+  } finally { await f.close(); }
+});
+
 test("global pause is atomic with claiming a worker, survives restart and rejects stale release", async()=>{
   const f=await setup();
   try {

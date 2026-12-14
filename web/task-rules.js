@@ -25,7 +25,7 @@ export function missingDeliverableFiles(task) {
 export function needsReviewReason(task) {
   const report = task.report;
   if (!report) return false;
-  return missingDeliverableFiles(task).length > 0 || reviewRows(task.acceptance || [], report.reportedChecks || []).some(row => row.status !== "PASS")
+  return Object.keys(report.artifactWarnings ?? {}).length > 0 || missingDeliverableFiles(task).length > 0 || reviewRows(task.acceptance || [], report.reportedChecks || []).some(row => row.status !== "PASS")
     || (report.artifacts || []).some((_, index) => !["saved", "directory", "external"].includes(report.artifactStates?.[index]))
     || (task.checks || []).some(command => !(task.evidence || []).some(item =>
       !item.superseded && item.runId === task.run?.id && item.command === command && item.passed !== false))
@@ -139,6 +139,8 @@ function cue(task, queue, waitReason) {
     case "interrupted": return "核对已保存的工作，再决定是否继续";
     case "ready": {
       if (changesRequested(task)) return "已要求修改，请继续执行后再审核";
+      const warning = Object.keys(report?.artifactWarnings ?? {})[0];
+      if (warning !== undefined) return "核对文件 · " + report.artifacts[warning] + " · " + report.artifactWarnings[warning];
       const missing = missingDeliverableFiles(task);
       if (missing.length) return "核对未留存的交付文件 · " + missing[0];
       return needsReviewReason(task) ? "核对验收缺项与限制，例外通过需说明理由" : "审核本轮成果和验收证据";

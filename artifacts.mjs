@@ -23,6 +23,27 @@ export function checkPath(root, file) {
 }
 const byteLimit = 64 * 1024 * 1024;
 
+// Inspect the retained bytes only. These are warning signs, not proof that
+// a document renders correctly. Never expand an archive while holding SQLite.
+const officeParts = new Map([
+  [".docx",["Word","word/document.xml"]],
+  [".pptx",["PowerPoint","ppt/presentation.xml"]],
+  [".xlsx",["Excel","xl/workbook.xml"]],
+]);
+function documentWarning(path, bytes) {
+  if (!bytes.length) return "空文件（0 字节），请核对交付内容。";
+  const extension = extname(path).toLowerCase();
+  if (extension === ".pdf" && (!bytes.subarray(0,1024).includes("%PDF-") || !bytes.subarray(-1024).includes("%%EOF")))
+    return "PDF 文件头或结束标记缺失，文件可能不完整。";
+  const office = officeParts.get(extension);
+  if (office) {
+    const [name,part] = office;
+    if (bytes.length < 22 || bytes.readUInt32LE(0) !== 0x04034b50 ||
+        !bytes.subarray(-65557).includes("PK\x05\x06") || !bytes.includes("[Content_Types].xml") || !bytes.includes(part))
+      return "未识别到常规 " + name + " 文档结构，请核对格式、加密情况和文件完整性。";
+  }
+}
+
 // Called inside the transaction that publishes a run's report. Only individually
 // listed files are retained. A directory or a URL always points to its live contents.
 export function captureArtifacts(db, task) {
@@ -58,6 +79,8 @@ export function captureArtifacts(db, task) {
     } finally { if (fd !== undefined) closeSync(fd); }
     db.prepare("INSERT INTO artifact_versions(task, run, position, content) VALUES(?,?,?,?)")
       .run(task.id, task.report.runId, index, bytes);
+    const warning = documentWarning(reported, bytes);
+    if (warning) (task.report.artifactWarnings ??= {})[index] = warning;
     remaining -= bytes.length;
     return "saved";
   });
@@ -162,6 +185,11 @@ async function sendArtifact(res, store, task, index, url, viewing) {
     if (!info.isFile()) throw failure(400,"请选择普通文件。");
     if (info.size > byteLimit) throw failure(413,"该文件超过 64 MB，请从报告中的本机位置打开。");
     const extension = extname(file).toLowerCase(), mime = inlineTypes.get(extension);
+    const warning = capture === "saved" && report.artifactWarnings?.[index];
+    if (viewing && warning) {
+      page(res,title,"<p>" + escape(warning) + "</p><nav>" + download + "</nav>");
+      return;
+    }
     if (viewing && !mime) {
       const markdown = [".md",".markdown"].includes(extension) && info.size <= 1024*1024;
       const body = '<nav>' + parent + download + '</nav>' + (markdown ?

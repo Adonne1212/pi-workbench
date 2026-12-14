@@ -1268,6 +1268,25 @@ const readyReview = async f => {
 };
 const chooseReview = async (f, value) => { const input = f.get('review-' + value); input.checked = true; await input.fire('change'); };
 
+test("a retained document with a format warning still needs a review reason",async()=>{
+  const f=fixture(); await readyReview(f);
+  const warning="PDF 文件头或结束标记缺失";
+  f.task.report.artifacts=["阅读.pdf"]; f.task.report.artifactWarnings={0:warning};
+  f.task.reviewToken="b".repeat(64);
+  await f.poll();
+  const form=f.get("detail-body").querySelector(".detail-form");
+  await form.querySelectorAll("button").find(n=>n.textContent==="载入新结果").click();
+  assert.match(f.get("detail-body").textContent,/1 需核对/);
+  assert.match(f.get("detail-body").textContent,/PDF 文件头/);
+  assert.match(f.get("timeline").querySelector(".report-card").textContent,/阅读.pdf（需核对）/);
+  await chooseReview(f,"approve");
+  const submit=f.get("detail-body").querySelector(".detail-form").querySelector(".primary");
+  assert.equal(submit.disabled,true);
+  f.get("action-value").value="已另行检查原稿";
+  await f.get("action-value").fire("input");
+  assert.equal(submit.disabled,false);
+});
+
 test('review requires an explicit decision, accepts without typing, and records human confirmation', async () => {
   const f = fixture(); await readyReview(f);
   let form = f.get('detail-body').querySelector('.detail-form');

@@ -852,11 +852,12 @@ const artifactLabels = {saved:"已留存本次版本", directory:"工作区目�
 function artifactLink(task, path, index, report = task.report) {
   const remote = safeExternalUrl(path);
   const name = remote ? new URL(remote).hostname + new URL(remote).pathname : folder(path) || path;
-  const link = el("a","artifact-name",name);
+  const warning = report.artifactWarnings?.[index];
+  const link = el("a","artifact-name",warning ? name + "（需核对）" : name);
   const version = report.runId ?? report.at ?? "";
   link.href = remote || "/api/tasks/"+encodeURIComponent(task.id)+"/artifacts/"+index+"/open?v="+encodeURIComponent(version);
   link.target="_blank"; link.rel="noopener noreferrer";
-  link.title="在新标签页打开 "+path;
+  link.title=warning || "在新标签页打开 "+path;
   return link;
 }
 function appendReportLink(parent, task, report) {
@@ -948,7 +949,7 @@ function renderTimeline() {
   const results = state.tasks.filter(t => currentReport(t)?.summary);
   const reports = results.filter(t => !t.hidden || stopHeld(t)).sort((a,b) => b.report.at - a.report.at).slice(0,12);
   const reportKey = t => [t.id, t.title, taskOrigin(t), t.status, t.report.at, t.report.runId,
-    t.report.summary, t.report.artifacts, t.report.fullText, t.report.reviewStatus, t.branchBlocked, stopHeld(t), t.stopping];
+    t.report.summary, t.report.artifacts, t.report.artifactWarnings, t.report.fullText, t.report.reviewStatus, t.branchBlocked, stopHeld(t), t.stopping];
   const last = state.messages.at(-1);
   // A card can change labels or reappear after hiding without any new delivery.
   // Remember versions outside the visible twelve so backfilling a slot stays quiet.
@@ -1612,6 +1613,7 @@ function resultView(task) {
     const matched = checks.filter(row => row.criterion && row.matches.length === 1).length;
     const states = report?.artifactStates || [], receipts = task.evidence || [];
     const missing = states.filter(state => state === "missing").length;
+    const warnings = Object.keys(report?.artifactWarnings ?? {}).length;
     const outstanding = missingDeliverableFiles(task);
     const retained = outstanding.length && !report?.artifacts?.length ? "未返回文件" :
       states.filter(state => state === "saved").length + " / " + (report?.artifacts || []).length + " 已留存";
@@ -1619,7 +1621,7 @@ function resultView(task) {
     const passed = receipts.filter(item => item.passed !== false).length;
     const checksSummary = passed + " 通过，" + (receipts.length - pending - passed) + " 未通过";
     for (const [label,value] of [
-      ["交付文件", retained + (missing ? "，" + missing + " 缺失" : "")],
+      ["交付文件", retained + (missing ? "，" + missing + " 缺失" : "") + (warnings ? "，" + warnings + " 需核对" : "")],
       ["本轮实际检查", checksSummary + (pending ? "，" + pending + " 无结束回执" : "")],
       ["执行器自报验收", matched + " / " + (task.acceptance?.length || 0) + " 项有明确回报"],
       ["人工审核", reportReviewLabel(task)],
@@ -1654,7 +1656,7 @@ function resultView(task) {
     report.artifacts.forEach((path, index) => {
       if (typeof path !== "string") return;
       const item = el("li"), row = el("div", "artifact-row");
-      row.append(artifactLink(task,path,index), el("span","muted small",artifactLabels[report.artifactStates?.[index]] || "原报告链接"));
+      row.append(artifactLink(task,path,index), el("span","muted small",report.artifactWarnings?.[index] || artifactLabels[report.artifactStates?.[index]] || "原报告链接"));
       const detail = el("details", "artifact-path"); detail.append(el("summary", "", "位置"), el("code", "", path)); item.append(row, detail); artifacts.append(item);
     }); const delivered = section("交付物", artifacts); delivered.classList.add("result-deliverables"); root.append(delivered);
   }

@@ -14,7 +14,7 @@ Pi 书房让一个人从同一个入口统筹多个项目和任务。案头集�
 
 ## 在本机试用
 
-已验证环境为 Windows、Node.js 25.9.0 和 Pi CLI 1.5.0。网页使用原生 HTML、CSS 与 JavaScript，任务库使用 Node 内置的 SQLite。预览可单独运行。
+Windows 新安装推荐 Node.js 26.15.0 LTS 和 Pi CLI 1.5.0。已有 Node.js 25.9.0 环境也通过了回归。网页使用原生 HTML、CSS 与 JavaScript，任务库使用 Node 内置的 SQLite。预览可单独运行。
 
 ~~~powershell
 git clone https://github.com/Adonne1212/pi-workbench.git

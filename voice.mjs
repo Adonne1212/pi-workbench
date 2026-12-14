@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import * as nodeModule from "node:module";
 
 // The adapter reuses the two source files supplied in PI-WB-001. Changed sources
-// need a new compatibility review; no package installation or source rewriting.
+// need a new compatibility review. Never change the installed extension files.
 const reviewedSources = Object.freeze({
   "client.ts": "721b2485373a73a218e870cdd5dd045457b7a5fa051b168a6f8b32bc190af658",
   "helpers.ts": "b7c064c6c7a70839c18d045e365cf00d0149303cfdd7614016e5762baaef2a1e",
@@ -57,12 +57,33 @@ function smallFile(filename, limit = 128 * 1024) {
   return readFileSync(filename);
 }
 
+// Node 26 can erase types but no longer emits the assignments for TS
+// parameter properties. Expand only the pinned client's empty constructor,
+// in memory, after the source check. Keep one loading path on both runtimes.
+export function stripVoiceTypes(filename, text) {
+  if (filename === "client.ts") {
+    const signature = `constructor(readonly config: VoiceConfig, readonly home: string, readonly configPath: string,
+    private onError: (error: Error) => void,
+    private recorderCommand?: string[]) {}`;
+    text = text.replaceAll("\r\n", "\n");
+    if (!text.includes(signature)) throw new VoiceBridgeError("VOICE_ADAPTER_CHANGED", 503);
+    text = text.replace(signature, `constructor(config, home, configPath, onError, recorderCommand) {
+      this.config = config;
+      this.home = home;
+      this.configPath = configPath;
+      this.onError = onError;
+      this.recorderCommand = recorderCommand;
+    }`);
+  }
+  return nodeModule.stripTypeScriptTypes(text, { mode: "strip" });
+}
+
 async function reviewedModule(directory, filename) {
   const bytes = smallFile(join(directory, filename));
   if (createHash("sha256").update(bytes).digest("hex") !== reviewedSources[filename]) {
     throw new VoiceBridgeError("VOICE_ADAPTER_CHANGED", 503);
   }
-  const source = nodeModule.stripTypeScriptTypes(bytes.toString("utf8"), { mode: "transform" });
+  const source = stripVoiceTypes(filename, bytes.toString("utf8"));
   return import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
 }
 

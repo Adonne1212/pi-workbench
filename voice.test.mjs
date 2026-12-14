@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { VoiceBridge, loadExistingVoiceAdapter } from "./voice.mjs";
+import { VoiceBridge, loadExistingVoiceAdapter, stripVoiceTypes } from "./voice.mjs";
 
 function mockBridge(options = {}) {
   const instances = [];
@@ -127,6 +127,26 @@ test("closing the workbench cancels pending operations and prevents later record
   await assert.rejects(bridge.start(), { code: "VOICE_CLOSED" });
 });
 
+test("voice adapter preserves parameter properties on strip-only runtimes without local voice files", async()=>{
+  const source = stripVoiceTypes("client.ts", `export class Fixture {
+    private ready: boolean = true;
+    constructor(readonly config: VoiceConfig, readonly home: string, readonly configPath: string,
+    private onError: (error: Error) => void,
+    private recorderCommand?: string[]) {}
+    check() { this.onError(this.home); return this.ready; }
+  }`);
+  const {Fixture} = await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+  const config={}, args=["fixture"];
+  let observed;
+  const client = new Fixture(config,"home","file",value=>observed=value,args);
+  assert.equal(client.config,config);
+  assert.equal(client.configPath,"file");
+  assert.equal(client.recorderCommand,args);
+  assert.equal(client.check(),true);
+  assert.equal(observed,"home");
+  assert.throws(()=>stripVoiceTypes("client.ts","class Other {}"),{code:"VOICE_ADAPTER_CHANGED"});
+});
+
 test("the actual reviewed TS modules load without npm; status uses local files only and custom serviceCommand is disabled", async t => {
   const knownSources = [
     fileURLToPath(new URL("../baseline/local-voice/", import.meta.url)),
@@ -157,7 +177,12 @@ test("the actual reviewed TS modules load without npm; status uses local files o
   writeFileSync(join(home, "config.json"), JSON.stringify(config));
   const adapter = await loadExistingVoiceAdapter({ agentDir: directory });
   assert.equal(adapter.startupPolicy, "connect-existing-service");
-  const client = adapter.createClient(() => {});
+  const onError = () => {};
+  const client = adapter.createClient(onError);
+  assert.equal(client.home,home);
+  assert.equal(client.configPath,join(home,"config.json"));
+  assert.equal(client.onError,onError);
+  assert.equal(client.recorderCommand,undefined);
   assert.equal(client.config.autoStart, false);
   assert.equal(client.config.serviceCommand, undefined);
   client.shutdown();

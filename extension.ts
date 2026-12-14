@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { modelHealth } from "./model-health.mjs";
 import { TaskStore } from "./store.mjs";
 import { overview, taskRecall } from "./task-recall.mjs";
 import { currentReport } from "./web/task-rules.js";
@@ -51,6 +52,7 @@ export default function workbench(pi: ExtensionAPI) {
   const agentDir = process.env.PI_WORKBENCH_AGENT_DIR;
   if (!directory || !agentDir) throw new Error("Start the workbench through launch.mjs.");
   const store = new TaskStore(directory);
+  const health = modelHealth({agentDir, model:process.env.PI_WORKBENCH_MODEL});
   const receipts = new ChatReceipts(store.db);
   let timer: ReturnType<typeof setInterval> | undefined;
   let uiContext: ExtensionContext | undefined;
@@ -88,7 +90,7 @@ export default function workbench(pi: ExtensionAPI) {
     if (stopped || !uiContext) return;
     try {
       store.reconcile();
-      const task = store.reserve();
+      const task = store.reserve(health?.canDispatch);
       if (task) {
         try {
           const active = uiContext.model;

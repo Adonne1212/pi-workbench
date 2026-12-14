@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startWorkbench, workbenchRuntime } from "./runtime.mjs";
+import { modelHealth } from "./model-health.mjs";
 import { TaskStore, reviewToken, isTaskHidden, visibilityVersion } from "./store.mjs";
 import { inspectDelivery, deliverDocument, recoveryOptions, recoverTask } from "./handoff.mjs";
 import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
@@ -340,6 +341,11 @@ export async function openWebWorkbench(runtime, port = 4173) {
   try { store.claimFrontend(process.pid, "web"); } catch (error) { store.close(); throw error; }
   store.clearPromptFocus();
   const voice = new VoiceBridge(runtime);
+  const health = modelHealth(runtime);
+  async function requireModel() {
+    if (health && !await health.refresh())
+      throw new HttpError(409, "模型服务暂不可用，操作尚未执行。请检查本机转发和模型服务后重试。", "MODEL_UNAVAILABLE");
+  }
   const versions = new ChatVersions(store, runtime.home);
   // data_version sees other connections (Pi and workers), total_changes sees
   // this connection. A validator is local to this server lifetime.
@@ -373,7 +379,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
         const live = {
           branch: versions.pending?.branch ?? conversation.branch,
           directory: process.cwd(),
-          model: conversation.model, modelResponse: conversation.modelResponse, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
+          model: conversation.model, modelHealth: health?.snapshot(), modelResponse: conversation.modelResponse, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
           activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
           voice: voiceState,
         };
@@ -430,6 +436,10 @@ export async function openWebWorkbench(runtime, port = 4173) {
           const text = typeof body.text === "string" ? (url.pathname.endsWith("/edit") ? body.text : body.text.trim()) : "";
           if (!text.trim() || text.length > 24_000) throw new HttpError(400, "请输入一条不超过 24,000 字符的消息。");
           if (body.clientMessageId !== undefined && (typeof body.clientMessageId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(body.clientMessageId))) throw new HttpError(400, "发送编号无效。");
+          // Receipts must remain replayable even if the service failed after delivery.
+          const id = body.clientMessageId;
+          if (health && !(id && (conversation.submissions.has(id) || conversation.receipts.get(id) ||
+              versions.db.prepare("SELECT 1 FROM chat_versions WHERE request_id=?").get(id)))) await requireModel();
           if (url.pathname.endsWith("/edit")) {
             if (!body.clientMessageId || typeof body.messageId !== "string") throw new HttpError(400, "缺少原消息或发送编号。");
             json(202, await versions.edit(conversation, body.messageId, text, body.clientMessageId));
@@ -444,6 +454,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
           if (typeof body.messageId !== "string" || typeof body.versionId !== "string") throw new HttpError(400, "请选择消息版本。");
           json(200, await versions.switch(conversation, body.messageId, body.versionId));
         } else if (url.pathname === "/api/chat/compact") {
+          await requireModel();
           if (versions.pending) throw new HttpError(409, "请等待对话版本切换完成。");
           conversation.compact();
           json(202, { ok: true });
@@ -471,9 +482,11 @@ export async function openWebWorkbench(runtime, port = 4173) {
           catch (error) { throw new HttpError(409,error.message); }
         } else if (url.pathname === "/api/tasks/control") {
           if (!["focus", "unfocus", "resume", "pause", "priority", "note", "accept"].includes(body.action) || typeof body.id !== "string" || !body.id) throw new HttpError(400, "请选择有效的任务操作。");
+          if (body.action === "resume") await requireModel();
           try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedFocus: body.expectedFocus, expectedReview: body.expectedReview, clientActionId: body.clientActionId }))); }
           catch (error) { throw new HttpError(409, error.message); }
         } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/rebind", "/api/drafts/publish"].includes(url.pathname)) {
+          if (url.pathname.endsWith("/publish") && store.read().tasks[body.id]?.status === "draft") await requireModel();
           try {
             let task;
             if (url.pathname.endsWith("/create")) {

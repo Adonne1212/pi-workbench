@@ -466,8 +466,11 @@ function connectionSummary() {
   if (connectionLost) return ["已断开", "浏览器无法连接工作台"];
   if (state.connection !== "online") return state.connection === "starting"
     ? ["正在连接", "正在启动本机 Pi"] : ["已断开", "本机 Pi 已断开"];
+  if (state.modelHealth === "unavailable") return ["Pi 已连接", "模型暂不可用"];
+  if (state.modelHealth === "checking") return ["Pi 已连接", "正在检查模型服务"];
   const response = state.modelResponse;
   if (response?.status === "retrying") return ["Pi 已连接", "正在重试模型请求"];
+  if (state.modelHealth === "reachable") return ["Pi 已连接", response?.status === "failed" ? "服务可达 · 上次请求失败" : response?.status === "responded" ? "服务可达 · 上次已响应" : "服务可达 · 尚未验证回复"];
   if (response?.status === "failed") return ["Pi 已连接", "上次请求 · " + response.reason];
   return ["Pi 已连接", response?.status === "responded" ? "上次请求已收到模型响应" : "本次启动后尚未验证模型"];
 }
@@ -1837,8 +1840,9 @@ function renderComposer() {
   byId("global-discussion").disabled = switchingFocus || !ownerReady || versionBusy || voiceBusy || Boolean(pendingSubmission?.uncertain);
   ui.send.disabled = switchingFocus || !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
   ui.send.hidden = Boolean(state.busy); ui.stop.hidden = !state.busy;
-  ui.activity.hidden = !(state.busy || sending || state.compaction);
-  ui["activity-label"].textContent = (state.busy && state.modelResponse?.status === "retrying" && "正在重试模型请求") || (state.busy && state.activity) || state.compaction?.message || "正在发送";
+  const unavailable = state.modelHealth === "unavailable";
+  ui.activity.hidden = !(state.busy || sending || state.compaction || unavailable);
+  ui["activity-label"].textContent = (state.busy && state.modelResponse?.status === "retrying" && "正在重试模型请求") || (state.busy && state.activity) || state.compaction?.message || (unavailable && !sending ? "模型暂不可用 · 输入保留，发送时重新检查" : "正在发送");
   byId("compact-retry").hidden = state.busy || sending || state.connection !== "online" || !["failed", "cancelled"].includes(state.compaction?.phase);
   ui["correction-banner"].hidden = !correction; ui["correction-label"].textContent = correction ? "正在更正此前消息 · 将保留原记录" : "";
   ui["restore-draft"].hidden = !composerBackup;
@@ -1859,7 +1863,7 @@ function render() {
     task.id, taskOrigin(task, owners.get(task.projectId) ?? null) + " · " + (task.title || "未命名草稿")
   ]));
   const [label, detail] = connectionSummary();
-  const warn = state.connection === "online" && ["retrying","failed"].includes(state.modelResponse?.status);
+  const warn = state.connection === "online" && (state.modelHealth === "unavailable" || ["retrying","failed"].includes(state.modelResponse?.status));
   ui.connection.dataset.state = warn ? "warning" : state.connection;
   ui["connection-label"].textContent = warn ? label + " · " + detail : label;
   ui.connection.title = [state.model, detail].filter(Boolean).join(" · ");
@@ -1952,7 +1956,7 @@ ui.composer.addEventListener("submit", async event => {
   } catch (error) {
     if (error.code === "CHAT_DELIVERY_UNKNOWN") { request.uncertain = true; saveComposer(); }
     showNotice(error.message + " 草稿已保留。");
-    if (error.code === "FOCUS_CHANGED") await refresh();
+    if (error.code === "FOCUS_CHANGED" || error.code === "MODEL_UNAVAILABLE") await refresh();
   }
   finally { sending = false; renderComposer(); }
 });

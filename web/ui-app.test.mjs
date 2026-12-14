@@ -134,6 +134,14 @@ test('model failure, retry and recovery update the desk without task changes or 
   assert.match(desk(),/重试模型请求/);
   f.state.modelResponse={status:'responded'}; await f.poll();
   assert.match(desk(),/上次请求已收到模型响应/);
+  f.get("prompt").value="不要清空"; await f.get("prompt").fire("input");
+  f.state.modelHealth="unavailable"; await f.poll();
+  assert.match(desk(),/模型暂不可用/);
+  assert.equal(f.get("connection").dataset.state,"warning");
+  assert.match(f.get("activity-label").textContent,/重新检查/);
+  f.state.modelHealth="reachable"; await f.poll();
+  assert.match(desk(),/服务可达/);
+  assert.equal(f.get("prompt").value,"不要清空");
   assert.equal(f.get('connection').dataset.state,'online');
 });
 

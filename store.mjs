@@ -409,9 +409,10 @@ export class TaskStore {
     });
   }
 
-  reserve() {
+  reserve(canDispatch) {
     const current = Object.values(this.read().tasks);
     if (!current.some(task => task.status === "queued") || current.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
+    if (canDispatch && !canDispatch()) return undefined;
     return this.update(state => {
       const tasks = Object.values(state.tasks);
       if (tasks.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;

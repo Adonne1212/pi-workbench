@@ -9,12 +9,16 @@ import { workerReport } from "./prompt.mjs";
 import { TaskStore } from "./store.mjs";
 import { openWebWorkbench } from "./web.mjs";
 
-async function setup() {
+import { createServer } from "node:http";
+import { modelHealth } from "./model-health.mjs";
+
+async function setup(baseUrl) {
   const base = mkdtempSync(join(tmpdir(), "pi-wb-v2-http-"));
   const home = join(base, "workbench"), agentDir = join(base, "agent"), directory = join(base, "project");
   mkdirSync(directory, { recursive: true }); mkdirSync(agentDir);
   const store = new TaskStore(home);
-  const runtime = { home, agentDir, model: "fixture/model", cli: fileURLToPath(new URL("./test/fixture-rpc-v2.mjs", import.meta.url)) };
+  if (baseUrl) writeFileSync(join(agentDir,"models.json"), JSON.stringify({providers:{"strata-local":{baseUrl}}}));
+  const runtime = { home, agentDir, model: baseUrl ? "strata-local/example" : "fixture/model", cli: fileURLToPath(new URL("./test/fixture-rpc-v2.mjs", import.meta.url)) };
   let app = await openWebWorkbench(runtime, 0);
   const state = () => fetch(app.origin + "/api/state").then(r => r.json());
   const post = (path, body, origin = app.origin) => fetch(app.origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -35,6 +39,93 @@ async function setup() {
 
 const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
   checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
+
+test("health checks stay local, coalesce requests and age out successful results", async()=>{
+  const agentDir=mkdtempSync(join(tmpdir(),"pi-probes-"));
+  let calls=0,time=0;
+  const check=(baseUrl,model="strata-local/test")=>{
+    writeFileSync(join(agentDir,"models.json"),JSON.stringify({providers:{"strata-local":{baseUrl}}}));
+    return modelHealth({agentDir,model},async(url,options)=>{
+      calls++;
+      assert.equal(url,"http://127.0.0.1:18080/health");
+      assert.equal(options.redirect,"error");
+      if(calls===2) throw new Error("reset");
+      return Response.json({status:calls===1 ? "ok" : "loading"});
+    },()=>time);
+  };
+  try {
+    const base="http://127.0.0.1:18080/v1";
+    assert.equal(check(base,"another/model"),null);
+    for(const url of ["https://example.org/v1",base+"?key=secret","http://user@127.0.0.1/v1",base+"/other"])
+      assert.equal(check(url),null);
+    const health=check(base);
+    assert.equal(health.snapshot(),"checking");
+    assert.equal(await health.refresh(),true);
+    assert.equal(calls,1);
+    assert.equal(health.canDispatch(),true);
+    time=3100;
+    assert.equal(health.canDispatch(),false);
+    assert.equal(await health.refresh(),false);
+    assert.equal(health.snapshot(),"unavailable");
+    time+=10001;
+    health.snapshot();
+    assert.equal(await health.refresh(),false);
+    assert.equal(calls,3);
+  } finally {rmSync(agentDir,{recursive:true,force:true});}
+});
+
+test("Strata outage guards new work before mutation, preserves receipts and holds queued work until recovery",async()=>{
+  let ok=false, probes=0;
+  const server=createServer((req,res)=>{
+    assert.equal(req.url,"/health"); assert.equal(req.method,"GET"); assert.equal(req.headers.authorization,undefined);
+    probes++;
+    res.writeHead(ok ? 200 : 503);
+    res.end(JSON.stringify({status:ok ? "ok" : "loading"}));
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const f=await setup("http://127.0.0.1:"+server.address().port+"/v1");
+  try {
+    const draft=await (await f.post("/api/drafts/create",fields(f.directory))).json();
+    const id=draft.id, publish={id,expectedRevision:draft.revision};
+    const chat={text:"保留草稿",clientMessageId:"model-check-1",expectedFocus:id};
+    async function blocked(path,body){
+      const response=await f.post(path,body);
+      assert.equal(response.status,409);
+      assert.equal((await response.json()).code,"MODEL_UNAVAILABLE");
+    }
+    const before=await f.state();
+    await blocked("/api/chat",chat);
+    await blocked("/api/chat/edit",{...chat,messageId:"user:1"});
+    await blocked("/api/chat/compact",{});
+    await blocked("/api/drafts/publish",publish);
+    const after=await f.state();
+    assert.equal(after.modelHealth,"unavailable"); assert.equal(after.connection,"online");
+    assert.equal(after.branch,before.branch); assert.deepEqual(after.messages,before.messages);
+    assert.equal(f.store.read().tasks[id].status,"draft");
+    ok=true;
+    assert.equal((await f.post("/api/chat",chat)).status,202);
+    assert.equal((await f.post("/api/drafts/publish",publish)).status,200);
+    assert.equal((await f.state()).modelHealth,"reachable");
+    ok=false;
+    const count=probes;
+    assert.equal((await f.post("/api/chat",chat)).status,202);
+    assert.equal((await f.post("/api/drafts/publish",publish)).status,200);
+    assert.equal(probes,count);
+    const health=modelHealth({agentDir:f.agentDir,model:"strata-local/example"});
+    assert.equal(f.store.reserve(health.canDispatch),undefined);
+    assert.equal(await health.refresh(),false);
+    assert.equal(f.store.reserve(health.canDispatch),undefined);
+    assert.equal(f.store.read().tasks[id].status,"queued");
+    assert.equal(probes,count+1);
+    ok=true; assert.equal(await health.refresh(),true);
+    const run=f.store.reserve(health.canDispatch);
+    f.store.finish(id,run.run.id,{outcome:"ready",summary:"已提交"});
+    ok=false;
+    await blocked("/api/tasks/control",{id,action:"resume"});
+    assert.equal((await f.post("/api/tasks/control",{id,action:"accept",value:"人工核对通过"})).status,200);
+    assert.equal(f.store.read().tasks[id].status,"done");
+  } finally {server.close(); await f.close();}
+});
 
 test("long report text survives restart and another run without becoming a file or expanding state",async()=>{
   const f=await setup();

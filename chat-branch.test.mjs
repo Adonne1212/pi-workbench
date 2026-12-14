@@ -20,7 +20,13 @@ async function captureProvider() {
   const transcripts = [];
   const systemPrompts = [], replies = [];
   let lastTool;
+  const health = {ready:false, calls:0};
   const server = createServer(async (req, res) => {
+    if (req.url === "/health") {
+      health.calls++;
+      res.writeHead(health.ready ? 200 : 503);
+      return res.end(JSON.stringify({status:health.ready ? "ok" : "loading"}));
+    }
     let body = "";
     for await (const chunk of req) body += chunk;
     const payload = JSON.parse(body);
@@ -40,13 +46,13 @@ async function captureProvider() {
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   return {
-    transcripts, systemPrompts, replies, get lastTool() { return lastTool; }, baseUrl: "http://127.0.0.1:" + server.address().port + "/v1",
+    health, transcripts, systemPrompts, replies, get lastTool() { return lastTool; }, baseUrl: "http://127.0.0.1:" + server.address().port + "/v1",
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
   };
 }
 
-async function waitForState(app, predicate, label) {
-  const until = Date.now() + 15_000;
+async function waitForState(app, predicate, label, timeout=15_000) {
+  const until = Date.now() + timeout;
   let state;
   while (Date.now() < until) {
     state = await fetch(app.origin + "/api/state").then(res => res.json());
@@ -62,6 +68,32 @@ function post(app, path, body) {
     body: JSON.stringify(body),
   });
 }
+
+test("real Pi leaves queued work untouched during a Strata outage and dispatches once after recovery", {timeout:60000}, async()=>{
+  await withRealPi(async({runtime,directory,open,provider})=>{
+    const config=join(runtime.agentDir,"models.json");
+    const {providers}=JSON.parse(await readFile(config,"utf8"));
+    await writeFile(config,JSON.stringify({providers:{"strata-local":providers.fixture}}));
+    runtime.model="strata-local/branch-test";
+    const project=join(directory,"books");
+    await mkdir(project);
+    const store=new TaskStore(runtime.home);
+    const task=store.create({title:"核对书目",objective:"核对标题",mode:"read",acceptance:["列出标题"],
+      workspace:{cwd:project,root:project,project,branch:null,commit:null}});
+    store.close();
+    provider.replies.push({content:JSON.stringify({outcome:"ready",summary:"书目核对完成"})});
+    const app=await open();
+    const held=await waitForState(app,s=>s.modelHealth==="unavailable" && provider.health.calls>=2,"both probes");
+    assert.equal(held.tasks[0].status,"queued");
+    assert.equal(held.tasks[0].run,null);
+    assert.equal(provider.transcripts.length,0);
+    provider.health.ready=true;
+    const done=await waitForState(app,s=>s.tasks[0].status==="ready","worker recovery",40000);
+    assert.equal(done.tasks[0].id,task.id);
+    assert.match(done.tasks[0].report.summary,/书目核对完成/);
+    assert.equal(provider.transcripts.length,1);
+  });
+});
 
 async function withRealPi(run) {
   const installed = workbenchRuntime();

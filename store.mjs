@@ -35,7 +35,8 @@ export function reviewToken(task) {
 // Older tasks without a recorded destination keep the existing launch policy.
 export function enqueueTask(state, task, activity) {
   task.status = "queued";
-  task.queuedModel = state.webModel || undefined;
+  if (state.webModel) task.queuedModel = state.webModel;
+  else delete task.queuedModel;
   task.activity = activity;
 }
 
@@ -555,7 +556,7 @@ export class TaskStore {
       task.report = {
         outcome: report.outcome, ...(report.blockReason === "workspace_changed" && {blockReason:report.blockReason}), summary: report.summary ?? "", next: report.next ?? "",
         artifacts: report.artifacts ?? [], at: Date.now(), runId, specRevision: task.run.specRevision ?? task.revision ?? 1,
-        model: task.run.model,
+        ...(task.run.model && { model:task.run.model }),
         reviewStatus: "pending", notesDelivered: delivered, notesQueued: report.notesQueued ?? delivered,
         reportedChecks: report.reportedChecks ?? [], limitations: report.limitations ?? [],
       };

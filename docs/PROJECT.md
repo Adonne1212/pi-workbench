@@ -18,11 +18,21 @@
 | 上游与模型 | 上游是已安装的 [Pi Coding Agent](https://github.com/earendil-works/pi)。复用用户配置的 Pi 模型和 RPC 工具 |
 | 界面 | [Pi 书房 Editorial V2](DESIGN.md) 定义当前 UI 方案与验收标准 |
 
+## 入口与执行
+
+沿用同一张案头和一个讨论入口。参考 [Mira](https://mira.pro/zh) 把进度和干预放在讨论附近，参考 [openSkydive](https://github.com/ThinkFlowLab/openSkydive) 让用户选择本地或云端模型，并借鉴 [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) 的执行中交互。这里保留显式操作。Enter 发给讨论，只有点「补充给任务」才把当前文字交给指定执行轮次。语音沿用转写后确认，不持续监听或采集屏幕。
+
+网页从 Pi 读取可选模型，凭据、协议和模型定义继续由 Pi 管理。发布和续做时记录所选提供方与模型 ID。运行中改选只改变后续请求。排队时模型不一致会等待，用户可选回原模型，或先暂停再明确续做。更改同名提供方的网关地址或授权会改变数据去向，操作前需自行核对 Pi 配置。
+
+补充操作核对任务、执行轮次和操作编号。SQLite 写入、Pi 接受排队、执行器读到补充是三个时点。收到补充不代表已按其完成，是否符合要求仍由用户验收。
+
 ## 代码地图
 
 | 文件 | 职责 |
 | --- | --- |
 | [`web.mjs`](../web.mjs)、[`web/`](../web/) | 绑定本机 HTTP，协调前台 Pi RPC。浏览器从 `/api/state` 读取对话和任务，用户通过网页操作发布与审核 |
+| [`models.mjs`](../models.mjs)、[`web/model-view.js`](../web/model-view.js) | 通过 Pi RPC 读取提供方和模型 ID，核对切换结果与本机固定选择。网页队列记录获准使用的模型，执行器发送前再次核对 |
+| [`model-probe.mjs`](../model-probe.mjs)、[`probe-context.ts`](../probe-context.ts)、[`models.test.mjs`](../models.test.mjs) | 在临时目录用独立 Pi 测试固定短句。检查模型身份和提示覆盖扩展后才发请求。以本机 HTTP 服务验证四种协议的实际请求 |
 | [`chat-versions.mjs`](../chat-versions.mjs)、[`chat-branch.test.mjs`](../chat-branch.test.mjs) | 历史消息定位、原生分叉、版本选择和重试回执。回归捕获真实 Pi 发给隔离服务的对话内容 |
 | [`launch.mjs`](../launch.mjs)、[`runtime.mjs`](../runtime.mjs)、[`extension.ts`](../extension.ts) | 终端入口与公共启动路径。前台用 Pi 扩展讨论需求、读取上下文和登记任务，扩展调度已发布任务 |
 | [`store.mjs`](../store.mjs)、[`worker.mjs`](../worker.mjs)、[`worker-process.mjs`](../worker-process.mjs) | SQLite 保存任务版本、证据、审核和执行槽。执行器用任务会话运行原生 Pi。Windows 停止未确认时保留执行槽 |

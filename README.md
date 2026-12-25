@@ -35,6 +35,55 @@ pi
 npm.cmd start
 ~~~
 
+打开 [本机工作台](http://127.0.0.1:4173)，点侧栏底部「模型」或对话框下的模型名。工作台通过 Pi 读取已配置的提供方与模型。密钥由 Pi 管理，网页不需要填写密钥。
+
+### 模型与连接
+
+1. 在终端运行 `pi`，输入 `/login`，选择服务并完成登录。也可以在启动工作台的环境中设置下表对应变量。配置有变动时，退出 Pi 并重启工作台。具体可选模型由 Pi 版本和授权决定。[Pi 提供方与登录说明](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md)
+2. 打开「模型与连接」，选提供方和模型。可先点「测试一次」。工作台通过独立 Pi 进程发送固定英文短句，校验 `PI_OK`，不带对话、任务、文件或工具。云端请求可能计费。测试成功仅说明收到预期回复，工具调用能力需另行验证。
+3. 点「应用模型」或「固定当前模型」。选择保存在工作台数据目录的 `model.txt`，不改 Pi 全局默认值。环境变量 `PI_WORKBENCH_MODEL` 可锁定选择。模型失效时，先重新授权或明确改选，工作台不会代选其他服务。
+
+| Pi 提供方 | 可选环境变量 |
+| --- | --- |
+| OpenAI | `OPENAI_API_KEY` |
+| Anthropic Claude | `ANTHROPIC_API_KEY` |
+| Google Gemini | `GEMINI_API_KEY` |
+| DeepSeek | `DEEPSEEK_API_KEY` |
+| Qwen Token Plan / Individual | `QWEN_TOKEN_PLAN_API_KEY` |
+| Kimi For Coding | `KIMI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+
+<details>
+<summary>本地 Ollama 与兼容网关</summary>
+
+以下示例使用已安装的 `qwen3:4b`。先确认本机 Ollama 正在运行，服务端上下文至少为 16K。把提供方合并进 Pi 用户目录的 `models.json`，保留已有配置。默认路径为 `~/.pi/agent/models.json`。示例中的 `ollama` 是本地服务所用的占位值。远程网关请凭环境变量引用密钥，并核对服务商的协议、模型 ID、工具能力和实际上下文长度。
+
+~~~json
+{
+  "providers": {
+    "ollama": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "compat": { "supportsDeveloperRole": false, "supportsReasoningEffort": false, "maxTokensField": "max_tokens" },
+      "models": [{ "id": "qwen3:4b", "input": ["text"], "reasoning": false, "contextWindow": 16384, "maxTokens": 5400 }]
+    }
+  }
+}
+~~~
+
+[Pi 自定义模型配置](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md) · [Ollama 兼容接口](https://docs.ollama.com/api/openai-compatibility)
+
+</details>
+
+**切换前核对资料去向。** 后续对话、编辑重发、整理上下文和新启动或续做的任务可能把相关历史、材料和工具结果发送到所选服务。正在运行的任务继续使用原模型。对话或整理进行中请等它结束。排队任务保留发布时的模型，重启后遇到不一致会等待。要换服务，先逐项暂停排队任务，改选后再确认续做。升级前未记录模型的旧队列仍沿用启动配置。
+
+### 执行中补充要求
+
+关注正在执行的任务，在同一个输入框打字或语音转写。按 Enter 继续对话，点「补充给任务」才会把文字发给这一轮执行器。补充会区分已保存、已排队和执行器已收到，是否落实仍看成果。若补充来不及进入本轮，先继续任务再审核。「暂停」等待工具进程确认停止，保留当前进度。
+
+### 对话和成果
+
 如果最近一次对话失败，选择「检查原消息并重发」可打开原文，已有修改会优先保留。确认「从这里重发」后才会生成新版本。旧版本保留失败记录，主输入框的草稿不变。若上轮已经执行过操作，请先核对任务和文件，切换对话版本不会撤销这些操作。
 
 案头的「Pi 已连接」表示本机对话进程已就绪。下方单独显示本次启动后最近的对话模型响应、失败原因或自动重试。历史消息、任务执行和本地快捷操作不会证明当前对话模型可用。若提示模型连接失败，先核对模型服务和本机转发，查看已有回复后再决定是否重发。

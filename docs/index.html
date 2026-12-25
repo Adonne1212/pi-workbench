@@ -32,7 +32,7 @@
       <p class="desc">设计之初，我们借鉴了 Personal Agent 和 Super Agent 的想法，希望一个人能从同一个入口照看多项工作。书房把记进度、找对话和翻交付记录的事接过来，把先做什么、何时发布、成果能否结项留给你。</p>
       <div class="columns">
         <article><h3>回到案头，先看谁需要你</h3><p>草稿和待审核成果列在「需要你处理」，排队与执行中的任务另列。临时想找某个项目，可以在工作目录按项目文件夹名查找。</p></article>
-        <article><h3>切换关注，后台按队列走</h3><p>代码任务执行期间，可以打开论文成果核对一段原文。浏览详情会保留原先的讨论对象。点「转到对话讨论此任务」，才把接下来的对话转过去。已发布的长任务按优先级逐项执行。</p></article>
+        <article><h3>切换关注，后台按队列走</h3><p>代码任务还在跑，可以先核对论文成果。回到执行中的任务，按 Enter 继续讨论，点「补充给任务」直接追加要求。书房会告诉你执行器有没有收到。</p></article>
         <article><h3>隔天回来，接上原先的工作</h3><p>书房记住当前关注的任务。重开后可以回看它的目录、上轮交付和检查记录。遇到中断，核对保存的进度后就能决定是否继续。</p></article>
       </div>
     </section>
@@ -51,7 +51,7 @@
         <figure class="mobile"><a href="design/brief-mobile.png" aria-label="打开移动简报原图"><img src="design/brief-mobile.png" alt="移动端简报列出任务目标、论文第 2 页和预期交付物，底部可编辑或发布。" width="390" height="844" loading="lazy"></a><figcaption>移动简报 / 发布前核对论文依据</figcaption></figure>
       </div>
     </section>
-    <section id="start" class="start"><div class="wrap start-grid"><div><p class="kicker">本机试用</p><h2>打开你的书房。</h2><p>已在 Windows 和 Node.js 26 LTS 验证。装好 Git 和 Node.js 后，在 PowerShell 运行以下命令，打开终端打印的网址。预览内有三个模拟项目。试着先查阅论文成果，再回到组会提纲，看看讨论关注和执行队列各自停在哪里。</p></div>
+    <section id="start" class="start"><div class="wrap start-grid"><div><p class="kicker">本机试用</p><h2>打开你的书房。</h2><p>装好 Git 和 Node.js 后，在 PowerShell 运行预览命令，打开终端打印的网址。三个模拟项目可以直接体验，无需模型密钥。</p><p>正式使用时，在 Pi 配置 OpenAI、Claude、Gemini、DeepSeek 等服务，也可连接本地 Ollama。在书房选择模型，用固定短句测试连接后决定是否切换。正在执行的任务会保留原模型。</p></div>
       <div class="commands"><pre aria-label="PowerShell 预览命令"><code>git clone https://github.com/Adonne1212/pi-workbench.git
 cd pi-workbench
 npm.cmd run preview</code></pre><a href="https://github.com/Adonne1212/pi-workbench#接入自己的-pi">接入自己的 Pi 模型 ↗</a><a href="https://github.com/Adonne1212/pi-workbench/releases/latest">下载发行版 ↗</a></div>

@@ -12,5 +12,5 @@
     "smoke:pi": "node local-smoke.mjs"
   },
   "description": "Personal Pi workbench for discussion, task execution, and human review.",
-  "version": "0.1.1"
+  "version": "0.2.0"
 }

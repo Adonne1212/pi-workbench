@@ -57,6 +57,19 @@ async function fixture(t, entry) {
   return { base, project, subdirectory, store, create };
 }
 
+test("large status output permits reading and still blocks a clean-to-dirty writer", async t => {
+  const { project, subdirectory } = await fixture(t, "direct create");
+  const clean = inspectWorkspace(subdirectory, "write");
+  // Git quotes each non-ASCII byte as four characters. Exercise the default
+  // 1 MiB child-process buffer without lengthy platform-specific path names.
+  git(project, "config", "core.quotePath", "true");
+  git(project, "config", "status.showUntrackedFiles", "normal");
+  for (let i=0; i<1250; i++) writeFileSync(join(project, "稿".repeat(72) + i), "");
+  assert.equal(prepareWorkspace(inspectWorkspace(subdirectory, "read")), clean.cwd);
+  assert.equal(inspectWorkspace(subdirectory, "write").dirty, true);
+  assert.throws(() => prepareWorkspace(clean, { pinCommit:true }), { code:"WORKSPACE_CHANGED" });
+});
+
 for (const entry of ["web publish", "direct create"]) {
   for (const firstScope of ["root", "same subdirectory"]) {
     test(entry + " isolates " + firstScope + " and subdirectory writers while preserving the selected cwd", async t => {

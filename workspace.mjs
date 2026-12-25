@@ -8,6 +8,17 @@ export function git(cwd, ...args) {
   }).trim();
 }
 
+function hasChanges(cwd) {
+  try {
+    return Boolean(git(cwd, "--no-optional-locks", "status", "--porcelain=v1"));
+  } catch (error) {
+    // A full stdout buffer already contains proof of changes. Never interpret
+    // a timeout, stderr overflow alone or another Git failure as a clean tree.
+    if (error.code === "ENOBUFS" && error.stdout?.trim()) return true;
+    throw error;
+  }
+}
+
 export function inspectWorkspace(directory, mode) {
   if (typeof directory !== "string" || !isAbsolute(directory)) throw new Error("Give the task an absolute project directory.");
   const cwd = realpathSync(directory);
@@ -23,7 +34,7 @@ export function inspectWorkspace(directory, mode) {
   const branch = git(cwd, "branch", "--show-current") || "HEAD (detached)";
   const commit = git(cwd, "rev-parse", "HEAD");
   return { cwd, root, project, branch, commit, isolated: false,
-    ...(mode === "write" && { dirty: Boolean(git(cwd, "--no-optional-locks", "status", "--porcelain=v1")) }) };
+    ...(mode === "write" && { dirty: hasChanges(cwd) }) };
 }
 
 export function isBranchBlock(task) {
@@ -61,14 +72,15 @@ export function prepareWorkspace(workspace, { pinCommit = false } = {}) {
   }
   if (workspace.isolated && !existsSync(workspace.cwd))
     throw Error("登记的子目录在本次工作树提交中不存在，请核对提交和目录。");
-  const current = inspectWorkspace(workspace.cwd, workspace.branch === null ? "read" : "write");
+  const checkChanges = pinCommit && !workspace.isolated && typeof workspace.dirty === "boolean";
+  const current = inspectWorkspace(workspace.cwd, checkChanges ? "write" : "read");
   if (current.project !== workspace.project || current.branch !== workspace.branch || (workspace.isolated && relative(physicalPath(current.root), physicalPath(checkout)) !== "")) {
     throw Object.assign(new Error("任务登记的位置或分支已经变化。"), {code:"WORKSPACE_CHANGED"});
   }
   if (!workspace.isolated && (pinCommit || workspace.branch === "HEAD (detached)") && current.commit !== workspace.commit) {
     throw Object.assign(new Error("任务登记的位置或分支已经变化。"), {code:"WORKSPACE_CHANGED"});
   }
-  if (pinCommit && !workspace.isolated && typeof workspace.dirty === "boolean" && current.dirty !== workspace.dirty) {
+  if (checkChanges && current.dirty !== workspace.dirty) {
     const label = dirty => dirty ? "有未提交改动" : "干净";
     throw Object.assign(new Error("工作区状态变化：登记时" + label(workspace.dirty) + "，执行前" + label(current.dirty) + "。"), {code:"WORKSPACE_CHANGED"});
   }

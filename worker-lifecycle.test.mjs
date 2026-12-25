@@ -38,6 +38,21 @@ function setup(t, model) {
   return { base, project, agentDir, store, create, events };
 }
 
+test("a worker checks its provider and model before the task can leave the workbench", async t => {
+  const f = setup(t, "fixture/mismatch"), task = f.create();
+  await assert.rejects(executePi(f.store, task, f.project), /模型与已选模型不一致/);
+  assert.equal(existsSync(join(f.project, "fixture-input.json")), false);
+  assert.equal(f.store.read().tasks[task.id].run.model, undefined);
+});
+
+test("a truncated response blocks review and gives a useful next step", async t => {
+  const f = setup(t, "fixture/length"), task = f.create();
+  const report = await executePi(f.store, task, f.project);
+  assert.equal(report.outcome, "blocked");
+  assert.match(report.summary, /长度上限/);
+  assert.match(report.next, /输出上限/);
+});
+
 async function waitFor(test, timeout = 3000) {
   const deadline = Date.now() + timeout;
   while (!test() && Date.now() < deadline) await delay(10);

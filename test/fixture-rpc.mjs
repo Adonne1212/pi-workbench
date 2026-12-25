@@ -6,7 +6,9 @@ let timer;
 lines.on("line", line => {
   const request = JSON.parse(line);
   const reply = data => emit({ id: request.id, type: "response", command: request.type, success: true, data });
-  if (request.type === "get_state") reply({ model: { id: "fixture-chat" } });
+  const model = { provider:"fixture", id:"qwen" };
+  if (request.type === "get_state") reply({ model });
+  else if (request.type === "get_available_models") reply({ models:[model] });
   else if (request.type === "get_messages") reply({ messages: [{
     role: "assistant", timestamp: Date.now() - 2000,
     content: [{ type: "text", text: "我会把可验收的结果和需要你决定的问题放在对话里。" }],

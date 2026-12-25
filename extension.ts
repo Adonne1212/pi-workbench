@@ -53,7 +53,8 @@ export default function workbench(pi: ExtensionAPI) {
   const agentDir = process.env.PI_WORKBENCH_AGENT_DIR;
   if (!directory || !agentDir) throw new Error("Start the workbench through launch.mjs.");
   const store = new TaskStore(directory);
-  const health = modelHealth({agentDir, model:process.env.PI_WORKBENCH_MODEL});
+  let health: ReturnType<typeof modelHealth>;
+  let healthKey: string | undefined;
   const receipts = new ChatReceipts(store.db);
   let timer: ReturnType<typeof setInterval> | undefined;
   let uiContext: ExtensionContext | undefined;
@@ -92,12 +93,16 @@ export default function workbench(pi: ExtensionAPI) {
     if (stopped || !uiContext) return;
     try {
       store.reconcile();
-      const task = store.reserve(health?.canDispatch);
+      const active = uiContext.model;
+      const model = process.env.PI_WORKBENCH_WEB === "1" ? store.read().webModel :
+        process.env.PI_WORKBENCH_MODEL || (active && active.provider + "/" + active.id);
+      if (healthKey !== model) {
+        health = modelHealth({ agentDir, model });
+        healthKey = model;
+      }
+      const task = model && store.reserve(health?.canDispatch, model);
       if (task) {
         try {
-          const active = uiContext.model;
-          const model = process.env.PI_WORKBENCH_MODEL || (active && active.provider + "/" + active.id);
-          if (!model) throw new Error("请先在 Pi 中选择可用模型，再继续任务。");
           const worker = spawn(process.execPath, [workerPath, directory, task.id, task.run.id], {
             cwd: uiContext.cwd, stdio: "ignore", detached: true, windowsHide: true,
             env: { ...process.env, PI_WORKBENCH_MODEL: model },

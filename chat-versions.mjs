@@ -100,6 +100,7 @@ export class ChatVersions {
   }
 
   async reloadTranscript(chat, file) {
+    await chat.models?.restore(chat);
     await chat.receipts?.recover(file);
     const next = new MessageAccumulator();
     const { messages } = await transcript(chat, file, next);

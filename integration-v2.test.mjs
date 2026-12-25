@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,8 +37,74 @@ async function setup(baseUrl) {
     close: async () => { await app.close(); store.close(); rmSync(base, { recursive: true, force: true }); } };
 }
 
+test("live notes and pauses are bound to the focused run, with safe acknowledgement replay", async t => {
+  const f = await setup();
+  t.after(() => f.close());
+  const task = f.store.create({...fields(f.directory), workspace:{cwd:f.directory,root:f.directory,project:f.directory}});
+  const {run} = f.store.reserve();
+  f.store.control("focus",task.id);
+  const note = {id:task.id,action:"note",value:"只核对表格",expectedRun:run.id,clientActionId:"first-note"};
+  const send = data => f.post("/api/tasks/control",data);
+  assert.equal((await send({...note,expectedRun:"stale"})).status,409);
+  assert.equal((await send(note)).status,200);
+  f.store.control("unfocus",task.id);
+  assert.equal((await send(note)).status,200);
+  assert.equal((await send({...note,clientActionId:"other-note"})).status,409);
+  assert.equal((await send({id:task.id,action:"pause",expectedRun:run.id})).status,409);
+  f.store.control("focus",task.id);
+  assert.equal((await send({id:task.id,action:"pause",expectedRun:run.id})).status,200);
+  assert.equal((await send({...note,clientActionId:"other-note"})).status,409);
+  assert.equal((await send(note)).status,200);
+  assert.deepEqual(f.store.read().tasks[task.id].notes,[note.value]);
+});
+
+test("model switches use the Pi catalog, omit private fields and reject stale or cross-origin actions", async t => {
+  const f = await setup();
+  t.after(() => f.close());
+  const catalog = () => fetch(f.app.origin + "/api/models").then(r => r.json());
+  const data = await catalog();
+  assert.deepEqual(data.keys, ["fixture/model", "fixture/second/path"]);
+  assert.doesNotMatch(JSON.stringify(data), /never-public/);
+  const next = { key: data.keys[1], expectedModel: data.current };
+  const choose = "/api/models/select";
+  assert.equal((await f.post(choose, next, "https://example.org")).status, 403);
+  assert.equal((await f.post(choose, { ...next, key:"other/unconfigured" })).status, 409);
+  assert.equal((await f.post("/api/models/test", { key:"other/unconfigured" })).status, 409);
+  assert.equal((await f.post(choose, next)).status, 200);
+  assert.equal((await f.state()).modelKey, next.key);
+  assert.equal((await f.state()).modelResponse.status, "unknown");
+  assert.equal(f.store.read().webModel, next.key);
+  assert.equal(readFileSync(join(f.home, "model.txt"), "utf8").trim(), next.key);
+  assert.equal((await f.post(choose, next)).status, 409);
+  assert.equal((await f.post("/api/chat", { text:"private", expectedModel:data.current })).status, 409);
+  assert.equal((await f.state()).messages.length, 0);
+  const task = f.store.create({ ...fields(f.directory), workspace:{cwd:f.directory, root:f.directory, project:f.directory} });
+  assert.equal((await f.post(choose, { key:data.current, expectedModel:next.key })).status, 409);
+  assert.equal(f.store.reserve(undefined, data.current), undefined);
+  assert.equal(f.store.read().tasks[task.id].status, "queued");
+});
+
 const fields = directory => ({ title: "核对项目", objective: "阅读材料并交回摘要", directory, mode: "read", acceptance: ["有来源"],
   checks: [], steps: ["阅读指定材料", "交回结果"], constraints: ["不改源文件"], deliverables: ["聊天摘要"], unresolved: [], selectedSkills: [] });
+
+test("a queued task stays bound to its published model if the default changes at restart", async t => {
+  const f = await setup();
+  t.after(() => f.close());
+  const draft = await (await f.post("/api/drafts/create", fields(f.directory))).json();
+  const list = await fetch(f.app.origin + "/api/models").then(r => r.json());
+  const selected = list.keys.find(k => k !== list.current);
+  assert.ok(selected);
+  assert.equal((await f.post("/api/models/select", {key:selected, expectedModel:list.current})).status,200);
+  assert.equal((await f.post("/api/drafts/publish", {id:draft.id, expectedRevision:1, expectedModel:selected})).status,200);
+  await f.restart(); // the fixture starts with its original configured model
+  const state = await f.state();
+  assert.equal(state.modelKey, list.current);
+  assert.equal(state.tasks[0].queuedModel, selected);
+  assert.equal(f.store.reserve(undefined, list.current), undefined);
+  assert.equal((await f.post("/api/models/select", {key:list.current, expectedModel:list.current})).status,409);
+  assert.equal((await f.post("/api/models/select", {key:selected, expectedModel:list.current})).status,200);
+  assert.equal(f.store.reserve(undefined, selected).id, draft.id);
+});
 
 test("retaining empty or mismatched documents does not clear review warnings, even after the live file changes",async()=>{
   const f=await setup();

@@ -31,6 +31,14 @@ export function reviewToken(task) {
   ])).digest("hex");
 }
 
+// Remember the destination at authorization time, including across restarts.
+// Older tasks without a recorded destination keep the existing launch policy.
+export function enqueueTask(state, task, activity) {
+  task.status = "queued";
+  task.queuedModel = state.webModel || undefined;
+  task.activity = activity;
+}
+
 export function processAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -311,8 +319,7 @@ export class TaskStore {
       isolateWriter(state, task, this.directory);
       task.publishedRevision = task.revision;
       task.publication = { source: "web", at: Date.now(), revision: task.revision };
-      task.status = "queued";
-      task.activity = "已确认，等待执行";
+      enqueueTask(state, task, "已确认，等待执行");
       task.updatedAt = Date.now();
       return task;
     });
@@ -326,12 +333,20 @@ export class TaskStore {
       const expectedReview = options?.expectedReview, clientActionId = options?.clientActionId;
       if (expectedReview !== undefined && (typeof expectedReview !== "string" || !/^[a-f0-9]{64}$/.test(expectedReview) || !["accept", "note"].includes(action))) throw new Error("审核版本无效，请重新打开结果页面。");
       if (clientActionId !== undefined && (typeof clientActionId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(clientActionId) || !["accept", "note", "priority"].includes(action))) throw new Error("操作编号无效，请重新打开表单。");
-      const fingerprint = clientActionId ? createHash("sha256").update(JSON.stringify([action, value, expectedReview ?? null])).digest("hex") : null;
+      const expectedRun = options?.expectedRun;
+      const identity = [action, value, expectedReview ?? null];
+      if (expectedRun !== undefined) identity.push(expectedRun);
+      const fingerprint = clientActionId ? createHash("sha256").update(JSON.stringify(identity)).digest("hex") : null;
       const receipt = clientActionId && (task.controlReceipts || []).find(item => item.id === clientActionId);
       if (receipt) {
         if (receipt.fingerprint !== fingerprint) throw new Error("同一操作编号不能提交不同内容，请核对上次提交结果。");
         return task;
       }
+      // A repeated receipt remains valid after a focus or run change. A fresh
+      // live instruction must still belong to the exact run shown in chat.
+      if (expectedRun !== undefined && ((action !== "pause" && (action !== "note" || !clientActionId)) || !expectedRun ||
+          state.focus !== id || task.status !== "running" || task.run?.id !== expectedRun || task.run.stopRequested))
+        throw new Error("当前关注或执行轮次已变化。请核对任务，本次操作未执行。");
       if (expectedReview !== undefined) {
         if (task.run?.stopUnconfirmed) throw new Error("工具进程尚未确认停止，不能提交审核。");
         if (task.status !== "ready" || reviewToken(task) !== expectedReview) throw new Error("审核结果或要求已经更新，请查看最新结果后重新选择结论。");
@@ -356,8 +371,7 @@ export class TaskStore {
               throw new Error("请从任务详情核对并选择续做位置。");
           }
           if (resumable.has(task.status)) {
-            task.status = "queued";
-            task.activity = "Queued to resume from the saved workspace.";
+            enqueueTask(state, task, "等待从已保存的工作区继续。");
           } else if (["queued", "running"].includes(task.status)) {
             return task;
           } else {
@@ -367,9 +381,11 @@ export class TaskStore {
         case "pause":
           if (task.status === "running") {
             task.run.stopRequested = true;
-            task.activity = "Pause requested. The worker still holds its slot.";
+            task.activity = "已请求暂停，等待执行器确认停止。";
           } else if (task.status === "queued") {
             task.status = "paused";
+            delete task.queuedModel;
+            task.activity = "排队已暂停。";
           } else {
             throw new Error("Only a queued or running task can be paused.");
           }
@@ -427,7 +443,7 @@ export class TaskStore {
     });
   }
 
-  reserve(canDispatch) {
+  reserve(canDispatch, model) {
     const snapshot = this.read();
     if (snapshot.dispatch?.paused) return undefined;
     const current = Object.values(snapshot.tasks);
@@ -436,11 +452,13 @@ export class TaskStore {
     return this.update(state => {
       // The desk may have paused dispatch after the scheduler's initial read.
       if (state.dispatch?.paused) return undefined;
+      if (model !== undefined && state.webModel !== undefined && state.webModel !== model) return undefined;
       const tasks = Object.values(state.tasks);
       if (tasks.some(task => task.status === "running" || task.run?.stopUnconfirmed)) return undefined;
       const task = tasks.filter(task => task.status === "queued")
         .sort(compareExecutionOrder)[0];
       if (!task) return undefined;
+      if (task.queuedModel && task.queuedModel !== (model || state.webModel)) return undefined;
       // Pre-upgrade queues can contain overlapping writers which have never been dispatched.
       if (!task.run && task.mode === "write" && !task.workspace.isolated) isolateWriter(state, task, this.directory);
       const now = Date.now();
@@ -455,7 +473,8 @@ export class TaskStore {
         task.report = null;
       }
       task.status = "running";
-      task.activity = "Starting Pi worker.";
+      delete task.queuedModel;
+      task.activity = "正在启动 Pi 执行器。";
       task.updatedAt = now;
       task.run = { id: randomUUID(), startedAt: now, pid: null, stopRequested: false,
         specRevision: task.revision ?? 1, notesAtStart: task.notes.length };
@@ -486,6 +505,12 @@ export class TaskStore {
     return this.withRun(id, runId, task => {
       if (values.launching) { task.requireInitialCheck = false; task.run.launching = true; task.run.host = values.host; }
       if (values.jobAttached) task.run.jobAttached = true;
+      if (values.model) task.run.model = values.model;
+      for (const key of ["notesQueued", "notesDelivered"]) {
+        const count = values[key];
+        if (Number.isInteger(count) && count >= 0 && count <= task.notes.length)
+          task.run[key] = Math.max(task.run[key] ?? 0, count);
+      }
       if (Number.isInteger(values.piPid) && values.piPid > 0) task.run.piPid = values.piPid;
       if (Array.isArray(values.skillsLoaded)) task.run.skillsLoaded = values.skillsLoaded.map(({ id, path, hash, name, selectedHash, read, at }) =>
         ({ id, path, name, selectedHash, hash: read?.complete && read.version === "verified" ? hash : null,
@@ -525,11 +550,12 @@ export class TaskStore {
       const missingChecks = task.checks.filter(command => !task.evidence.some(item =>
         item.runId === runId && item.command === command && item.passed !== false && !item.superseded));
       const verified = task.checks.length > 0 && missingChecks.length === 0;
-      const delivered = report.notesDelivered ?? task.run.notesAtStart ?? 0;
+      const delivered = report.notesDelivered ?? task.run.notesDelivered ?? task.run.notesAtStart ?? 0;
       const pendingNotes = delivered < task.notes.length;
       task.report = {
         outcome: report.outcome, ...(report.blockReason === "workspace_changed" && {blockReason:report.blockReason}), summary: report.summary ?? "", next: report.next ?? "",
         artifacts: report.artifacts ?? [], at: Date.now(), runId, specRevision: task.run.specRevision ?? task.revision ?? 1,
+        model: task.run.model,
         reviewStatus: "pending", notesDelivered: delivered, notesQueued: report.notesQueued ?? delivered,
         reportedChecks: report.reportedChecks ?? [], limitations: report.limitations ?? [],
       };
@@ -543,7 +569,7 @@ export class TaskStore {
       }
       if (task.sources?.length) task.report.sourceReads = [...(task.run.sourceReads ?? [])];
       if (report.stopUnconfirmed) task.run.stopUnconfirmed = true;
-      if (pendingNotes) task.report.next = "Review the update received at the end of the run and continue.";
+      if (pendingNotes) task.report.next = "有补充要求尚未进入本轮执行，请核对后继续任务。";
       if (task.run.stopUnconfirmed) {
         task.status = "blocked";
         task.report.next = "工具进程未确认停止，执行槽保持锁定。请核对本次 Pi 进程及其子进程后再处理。";

@@ -4,6 +4,9 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
 let timer, turn = 0;
+const [provider, id] = (process.env.PI_WORKBENCH_MODEL || "fixture/model").split("/");
+let model = { provider, id };
+const models = [model, { provider:"fixture", id:"second/path", headers:{private:"never-public"}, baseUrl:"never-public" }];
 const directory = process.argv[process.argv.indexOf("--session-dir") + 1];
 let sessionFile, entries;
 function fork(prefix) {
@@ -25,7 +28,12 @@ if (process.argv.includes("--session")) load(process.argv[process.argv.indexOf("
 else fork([]);
 createJsonLineReader(process.stdin, command => {
   const response = data => send({ type: "response", id: command.id, command: command.type, success: true, data });
-  if (command.type === "get_state") response({ model: { id: "fixture-v2" }, isStreaming: false, sessionFile });
+  if (command.type === "get_state") response({ model, isStreaming: false, sessionFile });
+  else if (command.type === "get_available_models") response({ models });
+  else if (command.type === "set_model") {
+    model = models.find(m => m.provider === command.provider && m.id === command.modelId);
+    response(model);
+  }
   else if (command.type === "get_messages") response({ messages: entries.map(entry => entry.message) });
   else if (command.type === "get_commands") response({ commands: [{name:"tasks"}] });
   else if (command.type === "fork") {

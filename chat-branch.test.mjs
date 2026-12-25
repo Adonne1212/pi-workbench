@@ -117,6 +117,46 @@ test("a published task waits for explicit global release even with an available 
   });
 });
 
+test("a live note is queued first and reaches the next real Pi worker request exactly once", {timeout:60000}, async () => {
+  await withRealPi(async ({ runtime, directory, open, provider }) => {
+    const project = join(directory, "books");
+    await mkdir(project);
+    await writeFile(join(project, "books.txt"), "book-537");
+    const store = new TaskStore(runtime.home);
+    try {
+      const draft = store.createDraft({ title:"核对书目", objective:"只读 books.txt", mode:"read",
+        steps:["读取书目"], deliverables:["摘要"], acceptance:["列出编号"],
+        workspace:{ cwd:project, root:project, project, branch:null, commit:null } });
+      store.publishDraft(draft.id, draft.revision, { source:"web" });
+    } finally { store.close(); }
+    let release;
+    provider.replies.push(new Promise(resolve => { release = resolve; }), {
+      content:JSON.stringify({ outcome:"complete", summary:"核对完成", checks:[], artifacts:[] }),
+    });
+    const app = await open();
+    const note = "摘要也要列出文件名";
+    try {
+      const active = await waitForState(app, () => provider.transcripts.length === 1, "worker start", 25000);
+      const task = active.tasks[0];
+      const body = { id:task.id, action:"note", value:note, expectedRun:task.run.id, clientActionId:"steer-live-1" };
+      await checkedPost(app, "/api/tasks/control", body, 200);
+      await checkedPost(app, "/api/tasks/control", body, 200);
+      const queued = await waitForState(app, s => s.tasks[0].run.notesQueued === 1, "steering acknowledgement");
+      assert.equal(queued.tasks[0].run.notesDelivered, 0);
+      assert.equal(queued.tasks[0].pendingNoteCount, 1);
+    } finally {
+      release({ tool_calls:[{ index:0, type:"function", id:"read-book",
+        function:{ name:"read", arguments:JSON.stringify({path:"books.txt"}) } }] });
+    }
+    const done = await waitForState(app, s => s.tasks[0].report, "worker result", 25000);
+    assert.equal(provider.transcripts.length, 2);
+    assert.equal(provider.transcripts[1].filter(([role, text]) => role === "user" && text.includes(note)).length, 1);
+    assert.equal(done.tasks[0].report.notesDelivered, 1);
+    assert.equal(done.tasks[0].pendingNoteCount, 0);
+    assert.equal(done.tasks[0].status, "ready");
+  });
+});
+
 async function withRealPi(run) {
   const installed = workbenchRuntime();
   const directory = await mkdtemp(join(tmpdir(), "pi-workbench-edit-"));

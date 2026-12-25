@@ -5,7 +5,8 @@ import { createServer } from "node:http";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startWorkbench, workbenchRuntime } from "./runtime.mjs";
-import { modelHealth } from "./model-health.mjs";
+import { WorkbenchModels } from "./models.mjs";
+import { probeModel } from "./model-probe.mjs";
 import { TaskStore, reviewToken, isTaskHidden, visibilityVersion } from "./store.mjs";
 import { inspectDelivery, deliverDocument, recoveryOptions, recoverTask } from "./handoff.mjs";
 import { inspectWorkspace, isBranchBlock } from "./workspace.mjs";
@@ -32,6 +33,7 @@ const assets = new Map([
   ["/report-search.js", ["report-search.js", "text/javascript; charset=utf-8"]],
   ["/search-view.js", ["search-view.js", "text/javascript; charset=utf-8"]],
   ["/decision-view.js", ["decision-view.js", "text/javascript; charset=utf-8"]],
+  ["/model-view.js", ["model-view.js", "text/javascript; charset=utf-8"]],
   ["/ui-core.js", ["ui-core.js", "text/javascript; charset=utf-8"]],
 ]);
 
@@ -54,7 +56,8 @@ export class PiConversation {
   settledCount = 0;
   deliveryUnknown = false;
 
-  constructor(child, model, db, store) {
+  constructor(child, model, db, store, models) {
+    this.models = models;
     this.store = store;
     this.receipts = db && new ChatReceipts(db);
     this.child = child;
@@ -85,7 +88,8 @@ export class PiConversation {
         this.turnActive ||= Boolean(state.isStreaming);
       }
       if (state.model?.id) this.model = state.model.id;
-      this.connection = "online";
+      await models?.initialize(this, state.model);
+      if (this.connection !== "offline") this.connection = "online";
     }).catch(() => this.disconnect());
   }
 
@@ -278,6 +282,7 @@ export function publicTask(task) {
   }
   return {
     id: task.id, title: task.title, objective: task.objective, status: task.status, priority: task.priority,
+    queuedModel: task.queuedModel,
     branchBlocked: isBranchBlock(task), hidden: isTaskHidden(task), visibilityVersion: visibilityVersion(task),
     workspace: { cwd: task.workspace.cwd, projectRoot: task.workspace.root || task.workspace.cwd, projectName: basename(task.workspace.root || task.workspace.cwd), branch: task.workspace.branch, commit: task.workspace.commit, dirty: task.workspace.dirty, isolated: Boolean(task.workspace.isolated) },
     mode: task.mode, activity: task.activity, acceptance: task.acceptance, checks: task.checks,
@@ -288,11 +293,14 @@ export function publicTask(task) {
     reportHistory: (task.reportHistory ?? []).filter((item, index, history) => index >= history.length - 5 || item.fullText || item.artifactStates?.includes("saved")).map(report => ({ ...report,
       evidence: report.evidence ?? (report.runId ? task.evidence.filter(item => item.runId === report.runId && !item.superseded) : []) })),
     accepted: task.accepted, reviewToken: reviewToken(task),
-    pendingNoteCount: task.workflowVersion === 2 ? Math.max(0, (task.notes ?? []).length - (task.report?.notesDelivered ?? 0)) : 0,
+    pendingNoteCount: task.workflowVersion === 2 ? Math.max(0, (task.notes ?? []).length -
+      ((task.status === "running" ? task.run : task.report)?.notesDelivered ?? 0)) : 0,
+    noteCount: task.notes?.length ?? 0,
     notes: (task.notes ?? []).slice(-8),
     evidence: task.evidence.filter(item => !item.superseded && item.runId === task.run?.id),
     stopping: task.status === "running" && Boolean(task.run?.stopRequested),
-    run: task.run ? { id: task.run.id, specRevision: task.run.specRevision, startedAt: task.run.startedAt,
+    run: task.run ? { id: task.run.id, specRevision: task.run.specRevision, startedAt: task.run.startedAt, model: task.run.model,
+      notesQueued: task.run.notesQueued, notesDelivered: task.run.notesDelivered,
       endedAt: task.run.endedAt, stopUnconfirmed: Boolean(task.run.stopUnconfirmed), stopConfirmation: task.run.stopConfirmation, skillsLoaded: task.run.skillsLoaded ?? [] } : null,
   };
 }
@@ -341,11 +349,8 @@ export async function openWebWorkbench(runtime, port = 4173) {
   try { store.claimFrontend(process.pid, "web"); } catch (error) { store.close(); throw error; }
   store.clearPromptFocus();
   const voice = new VoiceBridge(runtime);
-  const health = modelHealth(runtime);
-  async function requireModel() {
-    if (health && !await health.refresh())
-      throw new HttpError(409, "模型服务暂不可用，操作尚未执行。请检查本机转发和模型服务后重试。", "MODEL_UNAVAILABLE");
-  }
+  const models = new WorkbenchModels(runtime, store);
+  let probe;
   const versions = new ChatVersions(store, runtime.home);
   // data_version sees other connections (Pi and workers), total_changes sees
   // this connection. A validator is local to this server lifetime.
@@ -379,7 +384,8 @@ export async function openWebWorkbench(runtime, port = 4173) {
         const live = {
           branch: versions.pending?.branch ?? conversation.branch,
           directory: process.cwd(),
-          model: conversation.model, modelHealth: health?.snapshot(), modelResponse: conversation.modelResponse, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
+          model: conversation.model, modelKey: models.key, modelChanging: models.changing,
+          modelHealth: models.health?.snapshot(), modelResponse: conversation.modelResponse, connection: conversation.connection, busy: conversation.busy || Boolean(versions.pending),
           activity: conversation.activity, compaction: conversation.compaction, deliveryUnknown: conversation.deliveryUnknown,
           voice: voiceState,
         };
@@ -407,6 +413,10 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "GET" && /^\/api\/tasks\/[\w-]+\/sources\/[\w-]+\/(excerpt|pdf)$/.test(url.pathname)) {
         const [, , , taskId, , sourceId, kind] = url.pathname.split("/");
         await servePaperSource(res, store, taskId, sourceId, kind === "pdf");
+      } else if (req.method === "GET" && url.pathname === "/api/models") {
+        if (conversation.connection !== "online") throw new HttpError(409, "请等待 Pi 连接后再读取模型。");
+        const keys = await models.available(conversation);
+        json(200, { keys, current: models.key, locked: Boolean(runtime.modelLocked), pinned: Boolean(models.pin), preview: Boolean(runtime.preview) });
       } else if (req.method === "GET" && url.pathname === "/api/skills") {
         json(200, listExistingSkills(runtime));
       } else if (req.method === "GET" && url.pathname === "/api/voice/status") {
@@ -420,7 +430,20 @@ export async function openWebWorkbench(runtime, port = 4173) {
       } else if (req.method === "POST") {
         if (req.headers.origin !== origin) throw new HttpError(403, "请从工作台页面提交操作。");
         const body = await jsonBody(req, bodyLimit(url.pathname));
-        if (url.pathname === "/api/dispatch") {
+        if (url.pathname === "/api/models/test") {
+          if (runtime.preview) throw new HttpError(409, "预览使用模拟数据，不能测试模型。");
+          if (probe) throw new HttpError(409, "已有模型测试正在进行。");
+          probe = new AbortController();
+          const controller = probe;
+          res.once("close", () => controller.abort());
+          try {
+            if ((runtime.modelLocked && body.key !== runtime.model) || !(await models.available(conversation)).includes(body.key))
+              throw new HttpError(409, "请选择已授权的模型。");
+            json(200, await probeModel(runtime, body.key, controller.signal));
+          } finally { probe = undefined; }
+        } else if (url.pathname === "/api/models/select") {
+          json(200, await models.change(conversation, versions, body));
+        } else if (url.pathname === "/api/dispatch") {
           try { json(200, store.setDispatchPaused(body.paused, body.expectedVersion, body.expectedQueue)); }
           catch (error) { throw new HttpError(409,error.message); }
         } else if (url.pathname === "/api/search") {
@@ -441,8 +464,8 @@ export async function openWebWorkbench(runtime, port = 4173) {
           if (body.clientMessageId !== undefined && (typeof body.clientMessageId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(body.clientMessageId))) throw new HttpError(400, "发送编号无效。");
           // Receipts must remain replayable even if the service failed after delivery.
           const id = body.clientMessageId;
-          if (health && !(id && (conversation.submissions.has(id) || conversation.receipts.get(id) ||
-              versions.db.prepare("SELECT 1 FROM chat_versions WHERE request_id=?").get(id)))) await requireModel();
+          if (!(id && (conversation.submissions.has(id) || conversation.receipts.get(id) ||
+              versions.db.prepare("SELECT 1 FROM chat_versions WHERE request_id=?").get(id)))) await models.requireReady(body.expectedModel);
           if (url.pathname.endsWith("/edit")) {
             if (!body.clientMessageId || typeof body.messageId !== "string") throw new HttpError(400, "缺少原消息或发送编号。");
             json(202, await versions.edit(conversation, body.messageId, text, body.clientMessageId));
@@ -454,10 +477,11 @@ export async function openWebWorkbench(runtime, port = 4173) {
             json(202, await conversation.send(text, body.clientMessageId, body.expectedFocus));
           }
         } else if (url.pathname === "/api/chat/version") {
+          if (models.changing) throw new HttpError(409, "模型正在切换，请稍候。");
           if (typeof body.messageId !== "string" || typeof body.versionId !== "string") throw new HttpError(400, "请选择消息版本。");
           json(200, await versions.switch(conversation, body.messageId, body.versionId));
         } else if (url.pathname === "/api/chat/compact") {
-          await requireModel();
+          await models.requireReady(body.expectedModel);
           if (versions.pending) throw new HttpError(409, "请等待对话版本切换完成。");
           conversation.compact();
           json(202, { ok: true });
@@ -466,6 +490,7 @@ export async function openWebWorkbench(runtime, port = 4173) {
           // An abort acknowledgement is not proof that tools/auto-retries have settled.
           json(200, { ok: true, waitingForSettled: conversation.busy });
         } else if (["/api/tasks/inspect-delivery","/api/tasks/deliver","/api/tasks/recovery-options","/api/tasks/recover"].includes(url.pathname)) {
+          if (url.pathname.endsWith("/recover")) await models.requireReady(body.expectedModel);
           try {
             if (typeof body.id !== "string") throw new Error("请选择任务。");
             let result;
@@ -485,11 +510,11 @@ export async function openWebWorkbench(runtime, port = 4173) {
           catch (error) { throw new HttpError(409,error.message); }
         } else if (url.pathname === "/api/tasks/control") {
           if (!["focus", "unfocus", "resume", "pause", "priority", "note", "accept"].includes(body.action) || typeof body.id !== "string" || !body.id) throw new HttpError(400, "请选择有效的任务操作。");
-          if (body.action === "resume") await requireModel();
-          try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedFocus: body.expectedFocus, expectedReview: body.expectedReview, clientActionId: body.clientActionId }))); }
+          if (body.action === "resume") await models.requireReady(body.expectedModel);
+          try { json(200, publicTask(store.control(body.action, body.id, body.value, { expectedFocus: body.expectedFocus, expectedReview: body.expectedReview, expectedRun: body.expectedRun, clientActionId: body.clientActionId }))); }
           catch (error) { throw new HttpError(409, error.message); }
         } else if (["/api/drafts/create", "/api/drafts/update", "/api/drafts/rebind", "/api/drafts/publish"].includes(url.pathname)) {
-          if (url.pathname.endsWith("/publish") && store.read().tasks[body.id]?.status === "draft") await requireModel();
+          if (url.pathname.endsWith("/publish") && store.read().tasks[body.id]?.status === "draft") await models.requireReady(body.expectedModel);
           try {
             let task;
             if (url.pathname.endsWith("/create")) {
@@ -545,14 +570,15 @@ export async function openWebWorkbench(runtime, port = 4173) {
   try {
     await new Promise((resolveListen, rejectListen) => { server.once("error", rejectListen); server.listen(port, "127.0.0.1", resolveListen); });
     origin = "http://127.0.0.1:" + server.address().port;
-    child = startWorkbench(runtime, { rpc: true, stdio: ["pipe", "pipe", "pipe"] });
-    conversation = new PiConversation(child, runtime.model?.split("/").at(-1) || "Pi", store.db, store);
+    child = startWorkbench(runtime, { rpc: true, web: true, stdio: ["pipe", "pipe", "pipe"] });
+    conversation = new PiConversation(child, "", store.db, store, models);
   } catch (error) {
     voice.close(); server.close(); store.releaseFrontend(process.pid); store.close(); throw error;
   }
 
   let closing;
   const close = () => closing ??= (async () => {
+    probe?.abort();
     voice.close();
     const closed = new Promise(resolveClose => server.close(resolveClose));
     server.closeAllConnections(); await closed;

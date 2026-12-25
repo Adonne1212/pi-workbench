@@ -13,11 +13,20 @@ const assistant = (outcome = "complete") => emit({ type: "message_end", message:
 ] } });
 function finish() { assistant(); emit({ type: "agent_settled" }); record({ type: "settled" }); }
 createJsonLineReader(process.stdin, command => {
+  if (command.type === "get_state") {
+    const [provider, id] = scenario.split("/");
+    emit({ type:"response", id:command.id, success:true, data:{model:{provider, id: id === "mismatch" ? "other" : id}} });
+    return;
+  }
   if (command.type === "prompt") {
     writeFileSync(join(process.cwd(), "fixture-input.json"), JSON.stringify({ args, message: command.message }));
     emit({ type: "response", id: command.id, success: true, data: { disposition: "started" } });
     record({ type: "started" });
     if (scenario === "fixture/ready") setTimeout(finish, 20);
+    else if (scenario === "fixture/length") {
+      emit({ type:"message_end", message:{ role:"assistant", stopReason:"length", content:"partial" } });
+      emit({ type:"agent_settled" });
+    }
     else if (scenario.startsWith("fixture/skill-read")) {
       const path = args[args.indexOf("--skill") + 1], partial = scenario.endsWith("-partial"), truncated = scenario.endsWith("-truncated");
       const readArgs = { path, ...(partial ? { offset: 1, limit: 1 } : {}) };

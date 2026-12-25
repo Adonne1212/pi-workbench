@@ -17,10 +17,10 @@ export function workbenchRuntime() {
   if (!cli || !existsSync(cli)) throw new Error("请安装 Pi CLI，或将 PI_WORKBENCH_PI_CLI 指向其 cli.js。");
   const pin = join(home, "model.txt");
   const model = process.env.PI_WORKBENCH_MODEL || (existsSync(pin) ? readFileSync(pin, "utf8").trim() : "");
-  return { agentDir, home, cli, model };
+  return { agentDir, home, cli, model, modelLocked: Boolean(process.env.PI_WORKBENCH_MODEL) };
 }
 
-export function startWorkbench(runtime, { rpc = false, stdio = "inherit" } = {}) {
+export function startWorkbench(runtime, { rpc = false, web = false, stdio = "inherit" } = {}) {
   const { agentDir, home, cli, model } = runtime;
   if (existsSync(join(home, "updates", "PI-WB-002", "install.lock"))) throw new Error("正在更新工作台，完成后再启动。");
   const sessions = join(home, "main-session");
@@ -32,7 +32,8 @@ export function startWorkbench(runtime, { rpc = false, stdio = "inherit" } = {})
   const args = [
     cli, "--offline", "--no-approve", "--no-extensions", "--no-mcp", "--no-builtin-tools",
     "--no-context-files", "--no-skills", "--no-prompt-templates", "--session-dir", sessions,
-    ...resume, ...(model ? ["--model", model] : []), "--extension", fileURLToPath(new URL("./extension.ts", import.meta.url)),
+    // The web frontend resolves the exact model by RPC, including stale pins.
+    ...resume, ...(model && !web ? ["--model", model] : []), "--extension", fileURLToPath(new URL("./extension.ts", import.meta.url)),
   ];
   const compaction = join(agentDir, "extensions", "strata-compaction.ts");
   if (existsSync(compaction)) args.push("--extension", compaction);
@@ -40,7 +41,8 @@ export function startWorkbench(runtime, { rpc = false, stdio = "inherit" } = {})
   return spawn(process.execPath, args, {
     cwd: process.cwd(), stdio, windowsHide: true,
     env: {
-      ...process.env, PI_WORKBENCH_HOME: home, PI_WORKBENCH_MODEL: model,
+      ...process.env, PI_WORKBENCH_HOME: home, PI_WORKBENCH_MODEL: model, PI_WORKBENCH_WEB: web ? "1" : "",
+      PI_CODING_AGENT_DIR: agentDir,
       PI_WORKBENCH_PI_CLI: cli, PI_WORKBENCH_AGENT_DIR: agentDir,
     },
   });

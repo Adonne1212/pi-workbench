@@ -77,12 +77,18 @@ function failureLabel(reason) {
   return "模型请求失败";
 }
 
+export function modelFailure(message) {
+  if (message?.stopReason === "length") return "达到模型长度上限，回复未完成";
+  if (message?.stopReason === "error") return failureLabel(message.errorMessage);
+}
+
 export function modelEvent(event) {
   if (event.type === "auto_retry_start") return { status:"retrying" };
   const message = event.message;
   if (event.type !== "message_end" || message?.role !== "assistant") return;
-  if (message.stopReason === "error") return { status:"failed", reason:failureLabel(message.errorMessage) };
-  if (["stop","length","toolUse"].includes(message.stopReason)) return { status:"responded" };
+  const reason = modelFailure(message);
+  if (reason) return { status:"failed", reason };
+  if (["stop","toolUse"].includes(message.stopReason)) return { status:"responded" };
 }
 
 export class MessageAccumulator {
@@ -99,12 +105,13 @@ export class MessageAccumulator {
     const content = message.content;
     const text = typeof content === "string" ? content : Array.isArray(content)
       ? content.filter(block => block?.type === "text").map(block => String(block.text ?? "")).join("\n") : "";
-    const error = message.role === "assistant" && message.stopReason === "error" && terminal;
+    const reason = message.role === "assistant" && terminal && modelFailure(message);
+    const error = Boolean(reason);
     const id = message.role + ":" + message.timestamp;
     if (onlyIfMissing && this.messages.has(id)) return;
     if (!text.trim() && !error) return;
     this.messages.set(id, { id, role: message.role, at: message.timestamp, error,
-      text: error ? [text, failureLabel(message.errorMessage) + "。"].filter(Boolean).join("\n\n") : text });
+      text: error ? [text, reason + "。"].filter(Boolean).join("\n\n") : text });
     while (this.messages.size > this.limit) this.messages.delete(this.messages.keys().next().value);
   }
   handle(event) {

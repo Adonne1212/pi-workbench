@@ -3,7 +3,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaskStore } from "./store.mjs";
 import { prepareWorkspace } from "./workspace.mjs";
-import { createJsonLineReader } from "./rpc-stream.mjs";
+import { createJsonLineReader, modelFailure } from "./rpc-stream.mjs";
+import { modelKey } from "./models.mjs";
 import { verifySelectedSkills, skillReadEvidence } from "./skills.mjs";
 import { compactionUpdate } from "./compaction.mjs";
 import { promptFor, workerReport } from "./prompt.mjs";
@@ -40,12 +41,12 @@ export async function executePi(store, task, cwd, {
   const compaction = join(agentDir, "extensions", "strata-compaction.ts");
   if (existsSync(compaction)) args.push("--extension", compaction);
   const runId = task.run.id;
-  const env = { ...process.env };
+  const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
   if (task.sources?.length) {
     args.push("--extension", fileURLToPath(new URL("./worker-sources.ts", import.meta.url)));
     Object.assign(env, { PI_WORKBENCH_HOME: store.directory, PI_WORKBENCH_TASK_ID: task.id, PI_WORKBENCH_RUN_ID: runId });
   }
-  if (!store.processState(task.id, runId, { launching: true, host: runHostIdentity() }))
+  if (!store.processState(task.id, runId, { launching: true, host: runHostIdentity(), notesDelivered:0, notesQueued:0 }))
     throw new Error("该运行已改变，请重新核对任务状态。");
   const child = spawnOwnedPi(args, { cwd, env, jobId: runId });
   store.processState(task.id, runId, { piPid: child.pid });
@@ -57,9 +58,9 @@ export async function executePi(store, task, cwd, {
     const queuedUpdates = new Map();
     let report, lastAssistant, pendingUpdate, startupFailure, stdoutError, compaction;
     let startupTimer, shutdownTimer, pauseTimer, updateTimer, poll, lines;
-    let notesDelivered = task.notes.length;
-    let notesQueued = notesDelivered;
+    let notesDelivered = 0, notesQueued = 0;
     let updateFailed = false, paused = false, submitted = false, settled = false, completed = false;
+    let awaitingModel = true;
     let closed = false, exitCode = null, forcing = false, terminationResult;
 
     const write = command => {
@@ -142,7 +143,7 @@ export async function executePi(store, task, cwd, {
         if (!current || current.run?.id !== runId || current.run.stopRequested) {
           beginPause();
         } else if (submitted && !pendingUpdate && !updateFailed && current.notes.length > notesQueued) {
-          const message = "User updates to this task:\n" + current.notes.slice(notesQueued).join("\n");
+          const message = "User updates to this task (" + (notesQueued + 1) + "–" + current.notes.length + "):\n" + current.notes.slice(notesQueued).join("\n");
           pendingUpdate = { count: current.notes.length, message };
           queuedUpdates.set(message, pendingUpdate.count);
           if (!write({ id: "update", type: "steer", message })) {
@@ -167,11 +168,26 @@ export async function executePi(store, task, cwd, {
       const progress = compactionUpdate(compaction, event);
       if (progress) { compaction = progress; store.processState(task.id,runId,{activity:progress.message}); }
       if (event.type === "response") {
-        if (event.id === "prompt") {
+        if (event.id === "model" && awaitingModel) {
+          awaitingModel = false;
+          if (paused || forcing || completed) return;
+          if (!event.success || modelKey(event.data?.model) !== model) {
+            startupFailure = "执行器的模型与已选模型不一致，未发送任务。请核对模型配置。";
+            forceStop(startupFailure);
+            return;
+          }
+          store.processState(task.id, runId, { model });
+          if (!write({ id: "prompt", type: "prompt", message: promptFor(task, cwd, { skills }) })) {
+            startupFailure = "无法将本次任务发送给 Pi。";
+            forceStop(startupFailure);
+          }
+        } else if (event.id === "prompt") {
           clearTimeout(startupTimer);
           if (process.platform === "win32") store.processState(task.id, runId, { jobAttached: true });
           if (event.success && event.data?.disposition === "started") {
             submitted = true;
+            notesDelivered = notesQueued = task.notes.length;
+            store.processState(task.id, runId, { notesDelivered, notesQueued });
             store.progress(task.id, runId, { activity: "正在按已确认的步骤执行。" });
           } else {
             startupFailure = "Pi 没有接受本次任务输入。";
@@ -184,6 +200,7 @@ export async function executePi(store, task, cwd, {
           clearTimeout(updateTimer);
           if (event.success && event.data?.disposition === "queued") {
             notesQueued = pendingUpdate.count;
+            store.processState(task.id, runId, { notesQueued });
             store.progress(task.id, runId, { invalidate: true });
           } else updateFailed = true;
           pendingUpdate = undefined;
@@ -224,7 +241,11 @@ export async function executePi(store, task, cwd, {
         if (event.message?.role === "assistant") lastAssistant = event.message;
         else if (event.message?.role === "user") {
           const count = queuedUpdates.get(messageText(event.message));
-          if (Number.isInteger(count)) notesDelivered = Math.max(notesDelivered, count);
+          if (Number.isInteger(count)) {
+            notesDelivered = Math.max(notesDelivered, count);
+            queuedUpdates.delete(messageText(event.message));
+            store.processState(task.id, runId, { notesDelivered });
+          }
         }
       } else if (event.type === "agent_settled") {
         if (activeTools.size) throw new Error("Pi 已报告结束，但工具结束事件不完整；需停止本次进程并检查。");
@@ -234,8 +255,10 @@ export async function executePi(store, task, cwd, {
           report = { outcome: "interrupted", summary: "本次执行已暂停，当前工具已返回。",
             next: "核对保存的进度和实际文件后继续。" };
         } else if (lastAssistant?.stopReason !== "stop") {
-          report = { outcome: "blocked", summary: "Pi 执行未正常完成（" + (lastAssistant?.stopReason ?? "没有最终回答") + "）。",
-            next: "查看本次会话的具体错误；确认原因后再重试。" };
+          report = { outcome:"blocked", summary:(modelFailure(lastAssistant) ?? "Pi 未返回最终回答") + "。",
+            next:lastAssistant?.stopReason === "length"
+              ? "可补充更精简的要求，或核对模型的上下文和输出上限后继续执行。"
+              : "核对模型授权、连接和本次执行记录后再继续。" };
         } else report = workerReport(messageText(lastAssistant));
         if (compaction?.phase === "failed" || compaction?.phase === "cancelled") {
           report.limitations = [...(report.limitations || []), compaction.message];
@@ -261,8 +284,8 @@ export async function executePi(store, task, cwd, {
       startupFailure = "Pi 未在限定时间内确认接收任务。";
       forceStop(startupFailure);
     }, startupTimeoutMs);
-    if (!write({ id: "prompt", type: "prompt", message: promptFor(task, cwd, { skills }) })) {
-      startupFailure = "无法将本次任务发送给 Pi。";
+    if (!write({ id: "model", type: "get_state" })) {
+      startupFailure = "无法核对执行器模型。";
       forceStop(startupFailure);
     }
   });

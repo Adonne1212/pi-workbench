@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, linkSy
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { checkPath } from "./artifacts.mjs";
 import { isolateWorkspace, inspectWorkspace, git, isBranchBlock } from "./workspace.mjs";
-import { reviewToken } from "./store.mjs";
+import { enqueueTask, reviewToken } from "./store.mjs";
 
 const docs = new Set([".md",".markdown",".txt",".csv",".pdf",".docx",".pptx",".xlsx",".png",".jpg",".jpeg",".webp"]);
 const textTypes = new Set([".md",".markdown",".txt",".csv"]);
@@ -123,7 +123,8 @@ export function recoverTask(store,{id,token}) {
     task.workspace=isolateWorkspace(old, join(store.directory,"worktrees",task.id+"-"+randomUUID()), choice.revision);
     task.recovery={at:Date.now(),from:old.cwd,branch:old.branch,selected:choice.label,commit:choice.revision,blockedRun:task.run?.id};
     task.notes.push("已选择从"+choice.label+"（"+choice.revision+"）的独立工作树续做。原工作目录："+old.cwd+"。仅在新工作树执行本轮修改。原项目内的目标路径映射为新工作树中的相对路径；先核对上一次成果，未提交改动不会自动带入。");
-    task.status="queued";task.updatedAt=Date.now();task.activity="已确认续做位置，等待执行";
+    enqueueTask(state,task,"已确认续做位置，等待执行");
+    task.updatedAt=Date.now();
     return {status:task.status};
   });
 }

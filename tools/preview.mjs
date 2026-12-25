@@ -43,7 +43,7 @@ export async function openPreview() {
     mkdirSync(agentDir);
     seedPreview(home, scratch);
     const cli = fileURLToPath(new URL("../test/fixture-rpc-v2.mjs", import.meta.url));
-    const app = await openWebWorkbench({ home, agentDir, cli, model: "preview/fixture-v2" }, 0);
+    const app = await openWebWorkbench({ home, agentDir, cli, model: "preview/fixture-v2", preview: true }, 0);
     return { origin: app.origin, home, async close() {
       const { frontendStopped } = await app.close();
       if (!frontendStopped) throw new Error(`预览进程未确认退出。临时目录保留于 ${scratch}`);

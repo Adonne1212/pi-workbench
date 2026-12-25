@@ -176,6 +176,18 @@ test("delta-only multi-block assistant output is readable; authoritative message
   assert.equal(messages.partial, null);
 });
 
+test("length stops remain visible after a reload even when only thinking blocks were produced", () => {
+  const partial = { role:"assistant", timestamp:1, stopReason:"length", content:"第一段" };
+  const empty = { ...partial, timestamp:2, content:[{ type:"thinking", thinking:"hidden" }] };
+  const live = new MessageAccumulator(), restored = new MessageAccumulator();
+  for (const message of [partial, empty]) live.handle({type:"message_end", message});
+  restored.restore([partial, empty]);
+  assert.deepEqual(live.messages, restored.messages);
+  assert.match(live.messages.get("assistant:1").text, /^第一段\n\n.*长度上限/);
+  assert.equal(live.messages.get("assistant:2").error, true);
+  assert.doesNotMatch(live.messages.get("assistant:2").text, /hidden/);
+});
+
 test("legacy snapshots and missing-history fill do not overwrite newer authoritative assistant text", () => {
   const messages = new MessageAccumulator();
   messages.handle({ type: "message_start", message: { role: "assistant", timestamp: 101, content: [] } });

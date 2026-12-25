@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deskPlan, combineTranscript, currentReport, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from './ui-core.js';
 
+test("the global queue tells each project when an earlier item is waiting for its original model", () => {
+  const first = {id:"a", status:"queued", priority:2, queuedModel:"local/example"};
+  const second = {id:"b", status:"queued", priority:0};
+  const hints = modelKey => deskPlan([second, first], [], "", {modelKey}).hints;
+  assert.match(hints("other/example").get("b"), /队首等待原模型 local\/example/);
+  assert.doesNotMatch(hints("local/example").get("a"), /等待原模型/);
+});
+
 test("desk groups linked roots, separates same-name folders and retains global queue positions", () => {
   const task = (id, status, root, fields={}) => ({id,status,workspace:{projectRoot:root},...fields});
   const projects = [{id:"study",name:"研究"}];

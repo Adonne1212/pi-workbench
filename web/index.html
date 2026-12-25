@@ -22,7 +22,7 @@
       <div id="task-list" class="task-list"></div>
       <div class="sidebar-footer">
         <div class="project-location"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span id="project-dir"></span></div>
-        <div class="connection" id="connection" data-state="starting"><span class="connection-dot" aria-hidden="true"></span><span id="connection-label">正在连接</span></div>
+        <button type="button" class="connection" id="connection" data-state="starting" aria-haspopup="dialog" aria-controls="model-dialog"><span class="connection-dot" aria-hidden="true"></span><span id="connection-label">正在连接</span><span class="connection-action">模型</span></button>
       </div>
     </aside>
     <main class="main" id="main-workspace" tabindex="-1">
@@ -31,6 +31,24 @@
         <div class="pane-context"><h1 id="workspace-title">工作台对话</h1><div class="discussion-scope"><span id="pane-hint" class="pane-hint">先讨论，再发布</span><button id="global-discussion" type="button" class="text-button" title="保留任务和草稿，继续不绑定任务的讨论" hidden>回到全局</button></div></div>
         <div class="header-controls"><div class="view-tabs" role="tablist" aria-label="工作区视图"><button type="button" id="overview-tab" role="tab" aria-selected="false" aria-controls="overview-panel" tabindex="-1">案头</button><button type="button" id="chat-tab" role="tab" aria-selected="true" aria-controls="chat-panel">对话</button><button type="button" id="task-tab" role="tab" aria-selected="false" aria-controls="task-panel">任务</button></div><button class="reading-toggle" id="reading-toggle" type="button" aria-pressed="false" title="隐藏目录与页边注">专注阅读</button></div>
       </header>
+      <dialog id="model-dialog" class="project-dialog model-dialog" aria-labelledby="model-title">
+        <div class="record-flex"><h2 id="model-title">模型与连接</h2><button type="button" class="text-button" id="model-close">关闭</button></div>
+        <p id="model-current" class="muted small"></p>
+        <div id="model-choices">
+          <label>提供方<select id="model-provider"></select></label>
+          <input id="model-filter" type="search" placeholder="按名称筛选模型" aria-label="按名称筛选模型" autocomplete="off" hidden>
+          <label>模型<select id="model-id"></select></label>
+          <p id="model-scope" class="small"></p>
+          <div class="model-actions"><button type="button" class="detail-button" id="model-test">测试一次</button><button type="button" class="detail-button primary" id="model-save">应用模型</button></div>
+          <p id="model-test-hint" class="muted small">测试会向所选服务发送固定短句，可能计费。不带工作台对话、任务或文件。</p>
+        </div>
+        <p id="model-status" role="status" aria-live="polite"></p>
+        <details id="model-guide"><summary>接入其他模型</summary>
+          <p>在终端运行 <code>pi</code>，输入 <code>/login</code>，选择提供方并按提示登录或填写密钥。退出 Pi，重启工作台后再选模型。</p>
+          <p>支持通过 Pi 使用 OpenAI、Anthropic Claude、Google Gemini、DeepSeek、通义千问、Kimi、OpenRouter 等。只列出本机已配置的模型。</p>
+          <p>本地推理或兼容网关可在 Pi 的 <code>models.json</code> 中登记。<a href="https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md" target="_blank" rel="noopener noreferrer">查看配置示例 ↗</a></p>
+        </details>
+      </dialog>
       <dialog class="project-dialog record-dialog" id="search-dialog" aria-labelledby="search-title">
         <form id="search-form">
           <div class="record-flex"><h2 id="search-title">查找记录</h2><button type="button" class="text-button" id="search-close">关闭</button></div>
@@ -82,11 +100,16 @@
           <div id="correction-banner" class="input-banner" hidden><span id="correction-label"></span><button type="button" id="cancel-correction" class="text-button">取消更正</button></div>
           <div id="transcript-pending" class="input-banner" hidden><span>转写已完成，你的输入有更新。</span><button type="button" id="insert-transcript" class="text-button">插入转写</button><button type="button" id="discard-transcript" class="text-button">舍弃转写</button></div>
           <section id="voice-help" class="voice-help" aria-labelledby="voice-help-title" hidden><div class="voice-help-heading"><h2 id="voice-help-title">语音连接说明</h2><button type="button" id="voice-help-close" class="text-button" aria-label="关闭语音连接说明">关闭</button></div><p id="voice-help-message" role="status" aria-live="polite"></p><div class="voice-help-actions"><button type="button" id="voice-recheck" class="text-button">重新检查连接</button><span>检查不会开始录音，可以继续打字。</span></div></section>
+          <div class="live-task" id="live-task" hidden>
+            <div><strong id="live-title"></strong><span id="live-status" role="status"></span></div>
+            <button class="text-button" type="button" id="live-note" title="把输入框的内容直接补充给执行中的任务，Enter 仍用于对话">补充给任务</button>
+            <button class="text-button" type="button" id="live-pause">暂停</button>
+          </div>
           <form id="composer" class="composer">
             <label class="sr-only" for="prompt">给 Pi 发消息</label>
             <span id="composer-owner-hint" class="muted small" role="status" hidden></span>
             <textarea id="prompt" rows="2" maxlength="24000" placeholder="给 Pi 发消息…" title="Enter 发送，Shift + Enter 换行" aria-describedby="pane-hint" required></textarea>
-            <div class="composer-footer"><div class="composer-tools"><button type="button" id="voice-button" class="voice-button" aria-controls="voice-help" aria-expanded="false">语音输入</button><button type="button" id="voice-cancel" class="text-button" hidden>取消录音</button><button type="button" id="voice-help-toggle" class="text-button" aria-controls="voice-help" aria-expanded="false" hidden>查看原因</button><span id="voice-status" class="voice-status" role="status"></span></div><button class="send" id="send" type="submit" aria-label="发送消息" disabled>↑</button><button class="send stop" id="stop" type="button" aria-label="停止当前回复" hidden>■</button></div>
+            <div class="composer-footer"><div class="composer-tools"><button type="button" class="model-trigger" id="model-open" aria-controls="model-dialog" aria-haspopup="dialog">选择模型</button><button type="button" id="voice-button" class="voice-button" aria-controls="voice-help" aria-expanded="false">语音输入</button><button type="button" id="voice-cancel" class="text-button" hidden>取消录音</button><button type="button" id="voice-help-toggle" class="text-button" aria-controls="voice-help" aria-expanded="false" hidden>查看原因</button><span id="voice-status" class="voice-status" role="status"></span></div><button class="send" id="send" type="submit" aria-label="发送消息" disabled>↑</button><button class="send stop" id="stop" type="button" aria-label="停止当前回复" hidden>■</button></div>
           </form>
           <div class="composer-caption" id="composer-caption" hidden><button type="button" id="new-submission" class="text-button" hidden>已核对记录，转为新消息</button><button type="button" id="message-edits-return" class="text-button" hidden>返回未发送的修改</button><button type="button" id="restore-draft" class="text-button" hidden>恢复原草稿</button></div>
         </div></div>

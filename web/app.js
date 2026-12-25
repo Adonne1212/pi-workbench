@@ -1,4 +1,4 @@
-import { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, changesRequested, reportReviewLabel, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
+import { deskPlan, compareAttention, stopHeld, needsAttention, createModelView, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, changesRequested, reportReviewLabel, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } from "./ui-core.js";
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
@@ -185,6 +185,8 @@ async function copyText(text, trigger) {
 }
 function markdown(text) { return renderMarkdown(document, text, { onCopy: copyText }); }
 async function post(path, data) {
+  if (["/api/chat", "/api/chat/edit", "/api/chat/compact", "/api/drafts/publish", "/api/tasks/recover"].includes(path) ||
+      (path === "/api/tasks/control" && data.action === "resume")) data = { expectedModel: state.modelKey, ...data };
   let response;
   try { response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }); }
   catch { throw new Error("连接中断，操作结果尚未确认。当前输入已保留。"); }
@@ -257,7 +259,10 @@ function toggleSidebar() {
   sidebarReturnFocus = ui["show-tasks"]; sidebarOpen = true; layout();
   if (mobile.matches) (sidebarFocusable()[0] || ui.sidebar).focus({ preventScroll: true });
 }
-async function control(task, action, value, record = null) {
+function rememberFeedback(task, text) {
+  taskFeedback.set(task.id, { status:task.status, run:task.run?.id, text });
+}
+async function control(task, action, value, record = null, expectedRun) {
   const mutation = action !== "focus" && action !== "unfocus";
   if (!mutation) {
     if (switchingFocus || waitForComposerSend() || (composerDirty && !saveComposer())) return false;
@@ -269,7 +274,7 @@ async function control(task, action, value, record = null) {
   if (record) { record.pending = true; record.error = ""; }
   if (mutation) renderTask();
   try {
-    let payload = { id: task.id, action, value };
+    let payload = { id: task.id, action, value, expectedRun };
     if (!mutation) payload.expectedFocus = state.focus ?? null;
     if (record) {
       const expectedReview = record.kind === "accept" ? record.reviewToken : undefined;
@@ -285,11 +290,11 @@ async function control(task, action, value, record = null) {
       restoreActionFocus = actionForm === record && view === "task" && focusedTask()?.id === task.id;
       closeAction(record, true);
     }
-    if (action === "note") taskFeedback.set(task.id, "补充已保存。" + (["running", "queued"].includes(changed.status) ? "执行器会收到补充，请根据结果检查是否落实。" : "任务尚未继续执行；准备好后可点击“继续执行任务”。"));
-    if (action === "accept") taskFeedback.set(task.id, "审核结论已保存，任务已结项。");
-    if (action === "priority") taskFeedback.set(task.id, "优先级已保存。");
-    if (action === "resume") taskFeedback.set(task.id, "任务已进入队列，派发状态可在案头查看。");
-    if (action === "pause") taskFeedback.set(task.id, changed.status === "paused" ? "任务已暂停。" : "暂停请求已发送，请等待停止确认。");
+    if (action === "note") rememberFeedback(changed, "补充已保存。" + (["running", "queued"].includes(changed.status) ? "请根据执行进度和结果核对是否落实。" : "任务尚未继续执行；准备好后可点击“继续执行任务”。"));
+    if (action === "accept") rememberFeedback(changed, "审核结论已保存，任务已结项。");
+    if (action === "priority") rememberFeedback(changed, "优先级已保存。");
+    if (action === "resume" && changed.status === "queued") rememberFeedback(changed, "任务已进入队列，派发状态可在案头查看。");
+    if (action === "pause") rememberFeedback(changed, changed.status === "paused" ? "任务已暂停。" : "暂停请求已发送，请等待停止确认。");
     applied = true; detailKey = ""; render();
     return true;
   } catch (error) {
@@ -463,17 +468,19 @@ byId("project-form").addEventListener("submit", async event => {
 });
 
 const decisions = createDecisionView({ el, button, disclosure, date, post, refresh, openTask, byId });
+const modelView = createModelView({ byId, el, fetch, post, refresh, getState: () => state, showNotice });
 function connectionSummary() {
   if (connectionLost) return ["已断开", "浏览器无法连接工作台"];
   if (state.connection !== "online") return state.connection === "starting"
     ? ["正在连接", "正在启动本机 Pi"] : ["已断开", "本机 Pi 已断开"];
+  if (state.modelKey === null) return ["Pi 已连接", "请选择模型"];
   if (state.modelHealth === "unavailable") return ["Pi 已连接", "模型暂不可用"];
   if (state.modelHealth === "checking") return ["Pi 已连接", "正在检查模型服务"];
   const response = state.modelResponse;
   if (response?.status === "retrying") return ["Pi 已连接", "正在重试模型请求"];
   if (state.modelHealth === "reachable") return ["Pi 已连接", response?.status === "failed" ? "服务可达 · 上次请求失败" : response?.status === "responded" ? "服务可达 · 上次已响应" : "服务可达 · 尚未验证回复"];
   if (response?.status === "failed") return ["Pi 已连接", "上次请求 · " + response.reason];
-  return ["Pi 已连接", response?.status === "responded" ? "上次请求已收到模型响应" : "本次启动后尚未验证模型"];
+  return ["Pi 已连接", response?.status === "responded" ? "上次请求已收到模型响应" : "尚未收到当前模型的对话回复"];
 }
 
 function queueHint(task) {
@@ -483,9 +490,9 @@ function queueHint(task) {
 function dispatchPanel(project, queue, held) {
   const {paused, version} = state.dispatch ?? {paused:false, version:0};
   const panel = el("div", "desk-dispatch");
-  const waiting = state.modelHealth === "unavailable";
+  const waiting = state.modelHealth === "unavailable" || state.modelKey === null;
   const summary = paused ? "全局派发已暂停" : held ? "全局队列" :
-    waiting ? "模型恢复后按顺序执行" : "全局队列";
+    state.modelKey === null ? "等待选择模型" : waiting ? "模型恢复后按顺序执行" : "全局队列";
   panel.append(el("span","",summary + " · " + queue.size + " 项排队"));
   if (project) {
     panel.append(button("text-button","查看全局队列 ↗",()=>selectDeskProject("")));
@@ -1525,7 +1532,7 @@ function actionEditor(task) {
     const current = state.tasks.find(item => item.id === task.id); refresh();
     if (submit.disabled) return;
     if (record.uncertain && record.submission) { await control(current || task, record.submission.action, record.submission.value, record); return; }
-    if (kind === "accept" && record.decision === "later") { record.decision = ""; persistAction(record); closeAction(record); taskFeedback.set(task.id, "已收起审核，任务状态保持不变。备注已保留，可稍后继续。"); renderTask(); ui["detail-body"].querySelector(".detail-actions button")?.focus({preventScroll:true}); return; }
+    if (kind === "accept" && record.decision === "later") { record.decision = ""; persistAction(record); closeAction(record); rememberFeedback(task, "已收起审核，任务状态保持不变。备注已保留，可稍后继续。"); renderTask(); ui["detail-body"].querySelector(".detail-actions button")?.focus({preventScroll:true}); return; }
     if (actionBlock(current, record)) return;
     const selectedReasons = reviewReasons.filter(([id]) => record.reasons.includes(id)).map(([, label]) => label);
     const value = kind === "priority" ? Number(record.value) : kind === "accept" ? (record.decision === "approve" ? "人工审核：通过并结项。" : "人工审核：需要修改。\n" + selectedReasons.map(label => "- " + label).join("\n")) + (record.value.trim() ? "\n备注：" + record.value.trim() : "") : record.value.trim();
@@ -1606,7 +1613,12 @@ function resultView(task) {
   actions.append(discussionButton(task));
   appendDiscussionHistory(actions, task);
   root.append(actions);
-  if (taskFeedback.has(task.id)) { const feedback = el("p", "task-feedback", taskFeedback.get(task.id)); feedback.setAttribute("role", "status"); root.append(feedback); }
+  const lastAction = taskFeedback.get(task.id);
+  if (lastAction?.status === task.status && lastAction.run === task.run?.id) {
+    const feedback = el("p", "task-feedback", lastAction.text);
+    feedback.setAttribute("role", "status");
+    root.append(feedback);
+  } else taskFeedback.delete(task.id);
   const checks = report ? reviewRows(task.acceptance || [], report.reportedChecks || []) : [];
   if (task.status === "ready" || task.status === "done") {
     const ledger = el("div","review-ledger");
@@ -1615,11 +1627,12 @@ function resultView(task) {
     const missing = states.filter(state => state === "missing").length;
     const warnings = Object.keys(report?.artifactWarnings ?? {}).length;
     const outstanding = missingDeliverableFiles(task);
-    const retained = outstanding.length && !report?.artifacts?.length ? "未返回文件" :
+    const retained = !report?.artifacts?.length ? (outstanding.length ? "未返回文件" : "未列出文件") :
       states.filter(state => state === "saved").length + " / " + (report?.artifacts || []).length + " 已留存";
     const pending = receipts.filter(item => item.pending).length;
-    const passed = receipts.filter(item => item.passed !== false).length;
-    const checksSummary = passed + " 通过，" + (receipts.length - pending - passed) + " 未通过";
+    const passed = receipts.filter(item => !item.pending && item.passed !== false).length;
+    const checksSummary = receipts.length ? passed + " 通过，" + (receipts.length - pending - passed) + " 未通过"
+      : task.checks?.length ? "未收到检查回执" : "未指定检查命令";
     for (const [label,value] of [
       ["交付文件", retained + (missing ? "，" + missing + " 缺失" : "") + (warnings ? "，" + warnings + " 需核对" : "")],
       ["本轮实际检查", checksSummary + (pending ? "，" + pending + " 无结束回执" : "")],
@@ -1650,6 +1663,8 @@ function resultView(task) {
   }
   const executing = ["running", "queued"].includes(task.status);
   if (task.activity && (executing || !report?.summary)) root.append(section("当前进展", markdown(task.activity)));
+  if (task.noteCount && (task.status === "running" || task.pendingNoteCount))
+    root.append(el("p", "muted small", noteProgress(task)));
   else if (task.status === "queued") root.append(section("当前进展", el("p", "", queueHint(task))));
   if (report?.artifacts?.length) {
     const artifacts = el("ul", "artifacts");
@@ -1660,7 +1675,8 @@ function resultView(task) {
       const detail = el("details", "artifact-path"); detail.append(el("summary", "", "位置"), el("code", "", path)); item.append(row, detail); artifacts.append(item);
     }); const delivered = section("交付物", artifacts); delivered.classList.add("result-deliverables"); root.append(delivered);
   }
-  if (task.deliverables?.length && report && !report.artifacts?.length) root.append(el("p","muted small","本次回报没有列出文件或链接，请对照简报核对交付内容。"));
+  if (task.deliverables?.length && report && !report.artifacts?.length && !missingDeliverableFiles(task).length)
+    root.append(el("p","muted small","简报要求 · " + task.deliverables.join("、")));
   if (report?.summary) { const summary = section("本次结果", markdown(report.summary)); summary.classList.add("result-summary"); appendReportLink(summary,task,report); root.append(summary); }
   if (report?.limitations?.length) { const limitations = section("未完成或未核实事项", plainList(report.limitations)); limitations.classList.add("report-limitations"); limitations.classList.add("result-limitations"); root.append(limitations); }
   if (report?.next) root.append(section(task.status === "decision" ? "需要你决定" : "下一步", markdown(report.next)));
@@ -1693,7 +1709,7 @@ function resultView(task) {
   root.append(spec);
   const evidence = disclosure("执行说明与证据");
   const facts = el("dl", "facts");
-  for (const [label, value] of [["工作目录", task.workspace?.cwd], ["分支", task.workspace?.branch], ["权限", task.mode === "read" ? "只读" : "可写"], ["任务编号", task.id], ["规格版本", task.revision], ["优先级", task.priority]]) {
+  for (const [label, value] of [["工作目录", task.workspace?.cwd], ["分支", task.workspace?.branch], ["权限", task.mode === "read" ? "只读" : "可写"], ["任务编号", task.id], ["执行模型", task.run?.model], ["规格版本", task.revision], ["优先级", task.priority]]) {
     if (value !== undefined && value !== null && value !== "") facts.append(el("dt", "", label), el("dd", "", String(value)));
   }
   evidence.append(facts);
@@ -1719,6 +1735,7 @@ function resultView(task) {
     evidence.append(el("h4", "", "历史运行"));
     for (const item of task.reports || task.reportHistory) {
       const previous = disclosure((date(item.at) || "历史报告") + " · " + reportReviewLabel(task, item), markdown(item.summary), markdown(item.next));
+      if (item.model) previous.append(el("p", "muted small", "执行模型 · " + item.model));
       appendReportLink(previous, task, item);
       if (item.evidence?.length) previous.append(plainList(item.evidence.map(check => (check.passed === false ? "未通过 · " : "通过 · ") + check.command)));
       item.artifacts?.forEach((path,index) => {
@@ -1881,6 +1898,78 @@ async function cancelVoice() {
   catch (error) { showNotice(error.message + " 请确认本机录音已停止。", "voice"); voice.phase = "recording"; voice.cancelUnconfirmed = true; }
   renderComposer();
 }
+function noteProgress(task) {
+  if (!task.noteCount) return "输入文字或语音后，可直接补充给任务";
+  if (task.status !== "running") return task.pendingNoteCount
+    ? "还有 " + task.pendingNoteCount + " 条补充未进入本轮，请继续执行后再审核。" : "请在成果中核对补充记录。";
+  const delivered = task.run?.notesDelivered ?? 0;
+  if (delivered >= task.noteCount) return "执行器已收到全部 " + task.noteCount + " 条补充";
+  if (task.run?.notesQueued >= task.noteCount) return "补充已排入执行器，等待接收";
+  return "补充已保存，等待执行器接收";
+}
+function liveTask() {
+  return state.tasks.find(t => t.id === composerOwner && t.id === state.focus);
+}
+function pendingNote() {
+  return pendingSubmission?.kind === "steer" && pendingSubmission.input === ui.prompt.value.trim() &&
+    pendingSubmission.taskId === composerOwner ? pendingSubmission : null;
+}
+function renderLiveTask(ready) {
+  const task = liveTask(), retry = pendingNote();
+  const row = byId("live-task"), submit = byId("live-note"), pause = byId("live-pause");
+  const running = task?.status === "running" && task.run?.id;
+  row.hidden = !task || (!running && !retry) || Boolean(correction);
+  if (row.hidden) return;
+  const title = byId("live-title");
+  updateText(title, (running ? "执行中" : "核对补充") + " · " + task.title);
+  title.title = [task.title, task.run?.model].filter(Boolean).join(" · ");
+  const input = ui.prompt.value.trim();
+  const over = input.length > 4000;
+  const blocked = !ready || sending || switchingFocus || pendingTaskActions.has(task.id) || state.connection !== "online";
+  const sameChat = !retry && pendingSubmission?.input === input;
+  const destination = task.run?.model && task.run.model !== state.modelKey ? "补充发往 " + task.run.model + " · " : "";
+  updateText(byId("live-status"), retry ? (sending ? "正在保存补充…" : "上次补充尚未确认，核对不会重复追加") :
+    task.stopping ? "正在等待停止确认" : over ? "补充要求最多 4,000 字" :
+    sameChat ? "请先核对这条对话的发送结果" : destination + noteProgress(task));
+  updateText(submit, retry ? (sending ? "正在保存…" : "核对补充") : "补充给任务");
+  submit.disabled = blocked || !input || over || sameChat || (!retry && task.stopping);
+  pause.hidden = !running || Boolean(retry);
+  pause.disabled = blocked || Boolean(task.stopping);
+  pause.onclick = async () => {
+    if (pause.disabled) return;
+    pause.disabled = true;
+    await control(task, "pause", undefined, null, task.run.id);
+    await refresh();
+  };
+  submit.onclick = () => submit.disabled ? undefined : submitNote(task, input, retry);
+}
+async function submitNote(task, input, retry) {
+  if (sending || liveTask()?.id !== task.id || input !== ui.prompt.value.trim()) return;
+  const revision = composerRevision;
+  const request = retry || { kind:"steer", id:crypto.randomUUID(), taskId:task.id, runId:task.run.id, input, uncertain:true };
+  pendingSubmission = request;
+  sending = true;
+  saveComposer();
+  renderComposer();
+  try {
+    const result = await post("/api/tasks/control", { id:task.id, action:"note", value:input,
+      clientActionId:request.id, expectedRun:request.runId });
+    replaceTask(result);
+    if (revision === composerRevision && input === ui.prompt.value.trim()) { ui.prompt.value = ""; composerRevision++; }
+    pendingSubmission = null;
+    if (saveComposer() && (retry || result.status !== "running"))
+      showNotice("已确认「" + task.title + "」的补充记录。");
+  } catch (error) {
+    if (error.status && error.status < 500) pendingSubmission = null;
+    saveComposer();
+    showNotice(error.message + " 输入已保留。");
+  } finally {
+    sending = false;
+    renderComposer();
+    await refresh();
+  }
+}
+
 function renderComposer() {
   const voiceBusy = ["starting", "recording", "transcribing", "cancelling"].includes(voice.phase);
   const ownerReady = syncComposerOwner(voiceBusy);
@@ -1895,7 +1984,8 @@ function renderComposer() {
   const versionBusy = state.busy || sending || inlineSending || switchingVersion || state.connection !== "online";
   for (const control of ui.timeline.querySelectorAll(".version-step")) control.disabled = versionBusy || control.dataset.versionAvailable !== "true";
   byId("global-discussion").disabled = switchingFocus || !ownerReady || versionBusy || voiceBusy || Boolean(pendingSubmission?.uncertain);
-  ui.send.disabled = switchingFocus || !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim();
+  renderLiveTask(ownerReady && !voiceBusy && !inlineSending && !switchingVersion);
+  ui.send.disabled = switchingFocus || !ownerReady || state.busy || sending || inlineSending || switchingVersion || voiceBusy || state.connection !== "online" || !ui.prompt.value.trim() || Boolean(pendingNote()) || state.modelChanging === true;
   ui.send.hidden = Boolean(state.busy); ui.stop.hidden = !state.busy;
   const unavailable = state.modelHealth === "unavailable";
   ui.activity.hidden = !(state.busy || sending || state.compaction || unavailable);
@@ -1920,10 +2010,11 @@ function render() {
     task.id, taskOrigin(task, owners.get(task.projectId) ?? null) + " · " + (task.title || "未命名草稿")
   ]));
   const [label, detail] = connectionSummary();
-  const warn = state.connection === "online" && (state.modelHealth === "unavailable" || ["retrying","failed"].includes(state.modelResponse?.status));
+  const warn = state.connection === "online" && (state.modelKey === null || state.modelHealth === "unavailable" || ["retrying","failed"].includes(state.modelResponse?.status));
   ui.connection.dataset.state = warn ? "warning" : state.connection;
   ui["connection-label"].textContent = warn ? label + " · " + detail : label;
-  ui.connection.title = [state.model, detail].filter(Boolean).join(" · ");
+  ui.connection.title = [state.modelKey || state.model, detail].filter(Boolean).join(" · ");
+  modelView.render(state);
   ui["project-dir"].textContent = folder(state.directory); ui["project-dir"].title = state.directory || "";
   layout(); renderSidebar(); renderTimeline(); renderTask(); renderOverview(); renderComposer();
 }
@@ -1985,6 +2076,7 @@ mobile.addEventListener("change", () => {
   }
 });
 document.addEventListener("keydown", event => {
+  if (byId("model-dialog").open) return;
   if (!mobile.matches || !sidebarOpen) return;
   if (event.key === "Escape") { event.preventDefault(); closeSidebar(); return; }
   if (event.key !== "Tab") return;

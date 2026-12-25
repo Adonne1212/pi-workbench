@@ -1,5 +1,6 @@
 export { createSearchView } from "./search-view.js";
 export { createDecisionView } from "./decision-view.js";
+export { createModelView } from "./model-view.js";
 export * from "./task-rules.js";
 
 // Shared, dependency-free browser helpers. Rendering always uses DOM text nodes.

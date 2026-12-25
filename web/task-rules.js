@@ -154,14 +154,17 @@ function cue(task, queue, waitReason) {
 
 // Keep the dispatcher order global even when only one project is visible.
 // Attention order is for reading only. It never changes execution priority.
-export function deskPlan(tasks, projects = [], selected = "", {dispatch, modelHealth} = {}) {
+export function deskPlan(tasks, projects = [], selected = "", {dispatch, modelHealth, modelKey} = {}) {
   const visible = tasks.filter(t => !t.hidden || stopHeld(t));
   const needs = visible.filter(needsAttention).sort(compareAttention);
   const active = visible.filter(t => !stopHeld(t) && ["running","queued"].includes(t.status)).sort(compareExecutionOrder);
   const done = visible.filter(t => !stopHeld(t) && t.status === "done").sort(recent);
   const queue = new Map(active.filter(t => t.status === "queued").map((t,i) => [t.id,i+1]));
   const held = needs.find(stopHeld);
+  const target = active.find(t => t.status === "queued")?.queuedModel;
   const waitReason = held ? "等待停止确认" : dispatch?.paused ? "全局派发已暂停" :
+    target && target !== modelKey ? "队首等待原模型 " + target + "，可暂停后重新选择" :
+    modelKey === null ? "等待选择模型" :
     modelHealth === "unavailable" ? "等待模型服务恢复" : "";
   const hints = new Map(visible.map(t => [t.id, String(cue(t,queue,waitReason)).replace(/\s+/gu," ").trim().slice(0,180)]));
   const byId = new Map(projects.map(p => [p.id,p]));

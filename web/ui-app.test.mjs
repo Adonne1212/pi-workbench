@@ -45,6 +45,8 @@ class Element {
   focus() { this.owner.activeElement = this; }
   setSelectionRange(start, end, direction = "none") { this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction; this.selectionRestores = (this.selectionRestores || 0) + 1; }
   requestSubmit() { return this.fire('submit'); }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
 }
 function fixture({ selectedSkills = [], storage = new Map(), storageFailures = new Set(), confirmPublish = () => true } = {}) {
   const document = { ids: new Map(), events: new Map(), activeElement: null, createElement(tag) { return new Element(this, tag); }, getElementById(id) { return this.ids.get(id) || null; }, addEventListener: Element.prototype.addEventListener, fire: Element.prototype.fire };
@@ -90,6 +92,9 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
       messages:[{id:'earlier-message',role:'user',at:1,excerpt:'早期记录',origin:Boolean(body.taskId),taskId:task.id}]});
     if (url.startsWith('/api/chat/history?')) return json(200, {branch:state.branch, more:false,
       messages:[{id:'earlier-message', role:'user', at:0, text:'早期记录'}]});
+    if (url === '/api/models') return json(200,{keys:["one/a","two/nested/id"],current:state.modelKey,pinned:true});
+    if (url === '/api/models/test') return json(200,{ok:true,message:"已收到预期回复。"});
+    if (url === '/api/models/select') { state.modelKey = body.key; return json(200,{key:body.key}); }
     if (url === '/api/skills') return json(200, { skills });
     if (url === '/api/voice/status') return failVoiceStatus ? json(503, {error: '语音状态暂时不可用'}) : json(200, state.voice);
     if (url === '/api/chat/version') { const msg=state.messages.find(m => m.id === body.messageId); msg.versionId=body.versionId; return json(200, {ok:true}); }
@@ -104,6 +109,7 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
         if (body.action === 'focus') state.focus = target.id;
         if (body.action === 'unfocus') state.focus = null;
         if (body.action === 'note') target.notes.push(body.value);
+        if (body.action === 'resume') target.status = 'queued';
         if (body.action === 'accept') { target.status = 'done'; target.accepted = { note: body.value }; }
         if (body.clientActionId) actionReceipts.set(body.clientActionId, true);
         return json(200, target);
@@ -121,11 +127,96 @@ function fixture({ selectedSkills = [], storage = new Map(), storageFailures = n
   };
   const media = { matches: false, listeners: [], addEventListener(name, listener) { if (name === 'change') this.listeners.push(listener); } };
   const context = vm.createContext({ helpers, document, fetch, Intl, URL, crypto: { randomUUID }, navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { if (storageFailures.has(key)) throw new Error("Storage unavailable"); storage.set(key, value); }, removeItem: key => storage.delete(key) }, matchMedia: () => media, window: { addEventListener() {}, confirm: confirmPublish }, confirm: () => true, setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id) });
-  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { deskPlan, compareAttention, stopHeld, needsAttention, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, changesRequested, reportReviewLabel, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
+  const source = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/^import [^;]+;/, 'const { deskPlan, compareAttention, stopHeld, needsAttention, createModelView, createSearchView, createDecisionView, projectLabels, reviewRows, needsReviewReason, missingDeliverableFiles, compareExecutionOrder, combineTranscript, currentReport, changesRequested, reportReviewLabel, draftPayload, fieldsFromTask, missingDraftFields, renderMarkdown, safeExternalUrl } = helpers;');
   vm.runInContext(source, context, { filename: 'app.js' });
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
   return { document, state, task, skills, requests, storage, settle, setValidator(value) { stateValidator = value; }, setStateFailure(value) { failState = value; }, setVoiceStatusFailure(value) { failVoiceStatus = value; }, setCancelFailure(value) { failCancel = value; }, get: id => document.getElementById(id), async setMobile(value) { media.matches = value; for (const listener of media.listeners) await listener({ matches: value }); }, async poll() { const entry = [...timers].find(([, value]) => value.ms === 1100 || value.ms === 400); assert.ok(entry, 'poll timer exists'); timers.delete(entry[0]); await entry[1].fn(); await settle(); }, holdNextControl() { holdControl = true; }, releaseControl() { assert.ok(releaseControl); releaseControl(); releaseControl = null; }, failNextControl(options) { failControl = options; }, holdNextChat() { holdChat = true; }, releaseChat() { assert.ok(releaseChat, 'a held chat request exists'); releaseChat(); releaseChat = null; }, releaseVoice(text) { assert.ok(stopResolve); stopResolve(text); stopResolve = null; }, failVoice(code) { stopError = code; } };
 }
+
+test("model picker tests independently, preserves input and sends the last observed model", async () => {
+  const f = fixture();
+  f.state.modelKey = "one/a";
+  await f.settle(); await f.poll();
+  f.get("prompt").value = "还没写完"; await f.get("prompt").fire("input");
+  await f.get("model-open").click();
+  assert.equal(f.get("model-save").disabled, true);
+  f.get("model-provider").value = "two";
+  await f.get("model-provider").fire("change");
+  await f.get("model-test").click();
+  assert.equal(f.get("model-id").value,"nested/id");
+  assert.match(f.get("model-status").textContent,/已收到预期回复/);
+  assert.equal(f.state.modelKey,"one/a");
+  await f.get("model-save").click();
+  assert.equal(f.state.modelKey,"two/nested/id");
+  assert.equal(f.get("prompt").value,"还没写完");
+  assert.equal(f.requests.some(r=>r.url === "/api/chat"),false);
+  await f.get("composer").fire("submit");
+  assert.equal(f.requests.find(r=>r.url === "/api/chat").body.expectedModel,"two/nested/id");
+});
+
+test("live instruction retry preserves its identity across a lost reply and never becomes ordinary chat", async () => {
+  const f = fixture();
+  Object.assign(f.task,{status:"running",run:{id:"run-one"}});
+  await f.settle(); await f.poll();
+  const prompt = f.get("prompt");
+  prompt.value = "只核对附录"; await prompt.fire("input");
+  f.failNextControl({commit:true,unknown:true});
+  await f.get("live-note").click();
+  assert.equal(prompt.value,"只核对附录");
+  assert.equal(f.get("live-note").textContent,"核对补充");
+  await f.get("composer").fire("submit");
+  assert.equal(f.requests.some(r=>r.url === "/api/chat"),false);
+  await f.get("live-note").click();
+  const notes = f.requests.filter(r=>r.url === "/api/tasks/control");
+  assert.equal(notes.length,2);
+  assert.equal(notes[0].body.expectedRun,"run-one");
+  assert.equal(notes[0].body.clientActionId,notes[1].body.clientActionId);
+  assert.deepEqual(f.task.notes,["只核对附录"]);
+  assert.equal(prompt.value,"");
+});
+
+test("typing during a live instruction survives and the row follows delivery evidence",async()=>{
+  const f=fixture();
+  Object.assign(f.task,{status:"running",run:{id:"run-one"}});
+  await f.settle(); await f.poll();
+  const prompt = f.get("prompt");
+  prompt.value="补一条引用"; await prompt.fire("input");
+  f.holdNextControl();
+  const submission=f.get("live-note").click(); await f.settle();
+  assert.match(f.get("live-status").textContent,/正在保存/);
+  prompt.value="接下来讨论"; await prompt.fire("input");
+  f.releaseControl(); await submission;
+  assert.equal(prompt.value,"接下来讨论");
+  f.task.noteCount=1;
+  f.task.run.notesQueued=1;
+  await f.poll(); assert.match(f.get("live-status").textContent,/等待接收/);
+  f.task.run.notesDelivered=1;
+  await f.poll(); assert.match(f.get("live-status").textContent,/执行器已收到/);
+  await f.get("live-pause").click();
+  assert.ok(f.requests.some(r=>r.body?.action==="pause" && r.body.expectedRun==="run-one"));
+  f.state.focus=null;
+  await f.poll();
+  assert.equal(f.get("live-task").hidden,true);
+});
+
+test("a review replaces stale queue feedback and distinguishes missing checks from zero failed checks", async () => {
+  const f = fixture();
+  Object.assign(f.task, {status:"blocked", checks:[]});
+  await f.settle(); await f.get("task-tab").click();
+  const body = f.get("detail-body");
+  await body.querySelectorAll("button").find(button => button.textContent === "继续执行任务").click();
+  await f.settle();
+  assert.match(body.textContent, /已进入队列/);
+  Object.assign(f.task, {status:"ready", run:{id:"next"}, report:{summary:"已完成", artifacts:[]}});
+  await f.poll();
+  assert.doesNotMatch(body.textContent, /已进入队列|0 通过，0 未通过/);
+  assert.match(body.textContent, /未指定检查命令/);
+  assert.match(body.textContent, /简报要求 · 摘要/);
+  assert.doesNotMatch(body.textContent, /本次回报没有列出文件/);
+  f.task.checks = ["node --test"];
+  await f.poll();
+  assert.match(body.textContent, /未收到检查回执/);
+});
 
 test("global dispatch shows recovery order across projects without disturbing the composer",async()=>{
   const f=fixture();
@@ -157,7 +248,7 @@ test("global dispatch shows recovery order across projects without disturbing th
 test('model failure, retry and recovery update the desk without task changes or a false disconnect', async () => {
   const f=fixture(); await f.settle(); await f.get('overview-tab').click();
   const desk=()=>f.get('overview-body').querySelectorAll('.desk-edition')[0].textContent;
-  assert.match(desk(),/尚未验证模型/);
+  assert.match(desk(),/尚未收到当前模型的对话回复/);
   f.state.modelResponse={status:'failed',reason:'模型连接失败或超时'}; await f.poll();
   assert.match(desk(),/模型连接失败或超时/);
   assert.equal(f.get('connection').dataset.state,'warning');
@@ -503,11 +594,13 @@ test('mobile task navigation contains keyboard focus and restores a usable focus
   assert.equal(main.inert, true); assert.equal(sidebar.inert, false);
   assert.equal(opener.getAttribute('aria-expanded'), 'true'); assert.equal(sidebar.contains(f.document.activeElement), true);
   const row = f.get('task-list').querySelector('.visibility-toggle'); row.focus();
+  assert.equal((await f.document.fire('keydown', { key:'Tab' })).defaultPrevented, false);
+  const models = f.get('connection'); models.focus();
   const forward = await f.document.fire('keydown', { key: 'Tab' });
   assert.equal(forward.defaultPrevented, true); assert.equal(f.document.activeElement, closer);
   closer.focus();
   const backward = await f.document.fire('keydown', { key: 'Tab', shiftKey: true });
-  assert.equal(backward.defaultPrevented, true); assert.equal(f.document.activeElement, row);
+  assert.equal(backward.defaultPrevented, true); assert.equal(f.document.activeElement, models);
   await f.document.fire('keydown', { key: 'Escape' });
   assert.equal(main.inert, false); assert.equal(sidebar.inert, true); assert.equal(f.document.activeElement, opener);
   assert.equal(opener.getAttribute('aria-expanded'), 'false');
